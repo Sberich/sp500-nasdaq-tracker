@@ -1,10 +1,6 @@
-const CACHE_NAME = 'alphazone-v18';
+const CACHE_NAME = 'alphazone-v19';
 const ASSETS_TO_CACHE = [
   'https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css',
-  'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js',
-  'https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js',
-  'https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js',
-  'https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js',
 ];
 
 self.addEventListener('install', (event) => {

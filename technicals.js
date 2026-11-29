@@ -1,0 +1,342 @@
+/**
+ * AlphaZone Technical Indicators, Non-Repainting Multi-Signal Reversal Detector,
+ * and 10-Bar Historical Backtest (ported from 2B1M Engine for vanilla JS frontend).
+ * Exposes window.AlphaZoneTechnicals.
+ */
+(function (global) {
+    'use strict';
+
+    function parseChartBars(rawPoints) {
+        if (!Array.isArray(rawPoints)) return [];
+        const seen = new Set();
+        const out = [];
+        for (let i = 0; i < rawPoints.length; i++) {
+            const p = rawPoints[i];
+            if (!p) continue;
+            const t = Number(p.ts);
+            const c = Number(p.close);
+            if (!Number.isFinite(t) || !Number.isFinite(c) || c <= 0) continue;
+            if (seen.has(t)) continue;
+            seen.add(t);
+
+            const oRaw = p.open != null ? Number(p.open) : c;
+            const o = Number.isFinite(oRaw) && oRaw > 0 ? oRaw : c;
+            const hRaw = p.high != null ? Number(p.high) : Math.max(o, c);
+            const lRaw = p.low != null ? Number(p.low) : Math.min(o, c);
+            const h = Number.isFinite(hRaw) ? Math.max(hRaw, o, c) : Math.max(o, c);
+            const l = Number.isFinite(lRaw) ? Math.min(lRaw, o, c) : Math.min(o, c);
+            const v = Number.isFinite(Number(p.volume)) && Number(p.volume) > 0 ? Number(p.volume) : 0;
+
+            out.push({
+                time: t,
+                open: +o.toFixed(2),
+                high: +h.toFixed(2),
+                low: +l.toFixed(2),
+                close: +c.toFixed(2),
+                volume: Math.round(v),
+                label: p.label || ''
+            });
+        }
+        out.sort((a, b) => a.time - b.time);
+        return out;
+    }
+
+    function calcEMASeries(bars, period) {
+        if (!Array.isArray(bars) || bars.length < period) return { line: [], byIdx: [] };
+        const k = 2 / (period + 1);
+        let ema = 0;
+        for (let i = 0; i < period; i++) ema += bars[i].close;
+        ema /= period;
+        const result = [{ time: bars[period - 1].time, value: +ema.toFixed(2) }];
+        const byIdx = new Array(bars.length).fill(null);
+        byIdx[period - 1] = ema;
+        for (let i = period; i < bars.length; i++) {
+            ema = bars[i].close * k + ema * (1 - k);
+            byIdx[i] = ema;
+            result.push({ time: bars[i].time, value: +ema.toFixed(2) });
+        }
+        return { line: result, byIdx: byIdx };
+    }
+
+    function calcRSISeries(bars, period) {
+        const p = period || 14;
+        const byIdx = new Array(bars ? bars.length : 0).fill(null);
+        if (!Array.isArray(bars) || bars.length < p + 1) return byIdx;
+
+        let avgG = 0;
+        let avgL = 0;
+        for (let i = 1; i <= p; i++) {
+            const d = bars[i].close - bars[i - 1].close;
+            if (d > 0) avgG += d;
+            else avgL -= d;
+        }
+        avgG /= p;
+        avgL /= p;
+        byIdx[p] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+
+        for (let i = p + 1; i < bars.length; i++) {
+            const d = bars[i].close - bars[i - 1].close;
+            avgG = (avgG * (p - 1) + (d > 0 ? d : 0)) / p;
+            avgL = (avgL * (p - 1) + (d < 0 ? -d : 0)) / p;
+            byIdx[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+        }
+        return byIdx;
+    }
+
+    function calcATRSeries(bars, period) {
+        const p = period || 14;
+        const byIdx = new Array(bars ? bars.length : 0).fill(null);
+        if (!Array.isArray(bars) || bars.length <= p) return byIdx;
+
+        const trs = new Array(bars.length).fill(0);
+        for (let i = 1; i < bars.length; i++) {
+            const b = bars[i];
+            const prev = bars[i - 1];
+            trs[i] = Math.max(b.high - b.low, Math.abs(b.high - prev.close), Math.abs(b.low - prev.close));
+        }
+        let atr = 0;
+        for (let i = 1; i <= p; i++) atr += trs[i];
+        atr /= p;
+        byIdx[p] = atr;
+        for (let i = p + 1; i < bars.length; i++) {
+            atr = (atr * (p - 1) + trs[i]) / p;
+            byIdx[i] = atr;
+        }
+        return byIdx;
+    }
+
+    function isBullishPattern(bars, i) {
+        if (i < 2) return '';
+        const b0 = bars[i];
+        const b1 = bars[i - 1];
+        const b2 = bars[i - 2];
+        const body0 = Math.abs(b0.close - b0.open);
+        const range0 = Math.max(0.0001, b0.high - b0.low);
+        const lowerWick0 = Math.min(b0.open, b0.close) - b0.low;
+        const upperWick0 = b0.high - Math.max(b0.open, b0.close);
+
+        if (b0.close > b0.open && lowerWick0 >= body0 * 2 && upperWick0 <= body0 * 0.6 && body0 / range0 < 0.4) {
+            return 'Hammer';
+        }
+        if (b1.close < b1.open && b0.close > b0.open && b0.open <= b1.close && b0.close >= b1.open && body0 > Math.abs(b1.close - b1.open)) {
+            return 'Bullish Engulfing';
+        }
+        const body2 = b2.open - b2.close;
+        const body1 = Math.abs(b1.close - b1.open);
+        if (body2 > 0 && body1 < body2 * 0.4 && b0.close > b0.open && b0.close > (b2.open + b2.close) / 2) {
+            return 'Morning Star';
+        }
+        return '';
+    }
+
+    function isBearishPattern(bars, i) {
+        if (i < 2) return '';
+        const b0 = bars[i];
+        const b1 = bars[i - 1];
+        const body0 = Math.abs(b0.close - b0.open);
+        const range0 = Math.max(0.0001, b0.high - b0.low);
+        const lowerWick0 = Math.min(b0.open, b0.close) - b0.low;
+        const upperWick0 = b0.high - Math.max(b0.open, b0.close);
+
+        if (b0.close < b0.open && upperWick0 >= body0 * 2 && lowerWick0 <= body0 * 0.6 && body0 / range0 < 0.4) {
+            return 'Shooting Star';
+        }
+        if (b1.close > b1.open && b0.close < b0.open && b0.open >= b1.close && b0.close <= b1.open && body0 > Math.abs(b1.close - b1.open)) {
+            return 'Bearish Engulfing';
+        }
+        return '';
+    }
+
+    function analyzeTechnicalSignals(bars, supports, resists) {
+        const empty = {
+            ema20: { line: [], byIdx: [] },
+            ema50: { line: [], byIdx: [] },
+            ema200: { line: [], byIdx: [] },
+            rsiByIdx: [],
+            atrByIdx: [],
+            markers: [],
+            recentSignals: [],
+            backtest: { count: 0, winCount: 0, winRatePct: 0, avg10dPct: 0 }
+        };
+        if (!Array.isArray(bars) || bars.length < 30) return empty;
+
+        const ema20 = calcEMASeries(bars, 20);
+        const ema50 = calcEMASeries(bars, 50);
+        const ema200 = calcEMASeries(bars, 200);
+        const rsiByIdx = calcRSISeries(bars, 14);
+        const atrByIdx = calcATRSeries(bars, 14);
+
+        const validSupports = (Array.isArray(supports) ? supports : []).filter(function (n) { return Number.isFinite(n) && n > 0; });
+        const validResists = (Array.isArray(resists) ? resists : []).filter(function (n) { return Number.isFinite(n) && n > 0; });
+
+        const pivotLows = [];
+        const pivotHighs = [];
+        const markers = [];
+        const bullishSignals = [];
+        const recentSignals = [];
+        let lastMarkerIdx = -10;
+
+        // Strictly use closed bars (0..bars.length - 2) so forming bar never causes signal repaint
+        const lastClosedIdx = bars.length - 2;
+
+        for (let i = 22; i <= lastClosedIdx; i++) {
+            const pIdx = i - 2;
+            if (pIdx >= 2 && rsiByIdx[pIdx] != null) {
+                const isSwingLow =
+                    bars[pIdx].low <= bars[pIdx - 1].low &&
+                    bars[pIdx].low <= bars[pIdx - 2].low &&
+                    bars[pIdx].low <= bars[pIdx + 1].low &&
+                    bars[pIdx].low <= bars[pIdx + 2].low;
+                if (isSwingLow) {
+                    pivotLows.push({ idx: pIdx, price: bars[pIdx].low, rsi: rsiByIdx[pIdx] });
+                }
+                const isSwingHigh =
+                    bars[pIdx].high >= bars[pIdx - 1].high &&
+                    bars[pIdx].high >= bars[pIdx - 2].high &&
+                    bars[pIdx].high >= bars[pIdx + 1].high &&
+                    bars[pIdx].high >= bars[pIdx + 2].high;
+                if (isSwingHigh) {
+                    pivotHighs.push({ idx: pIdx, price: bars[pIdx].high, rsi: rsiByIdx[pIdx] });
+                }
+            }
+
+            const atr = atrByIdx[i] || bars[i].close * 0.025;
+            const rsi = rsiByIdx[i];
+            const prevRsi = rsiByIdx[i - 1];
+            let avgVol20 = 0;
+            for (let k = i - 19; k <= i; k++) avgVol20 += bars[k].volume;
+            avgVol20 /= 20;
+
+            let bullScore = 0;
+            const bullReasons = [];
+            const nearSupport = validSupports.some(function (s) {
+                return bars[i].low <= s + atr && bars[i].close >= s - atr * 0.5;
+            });
+            if (nearSupport) {
+                bullScore += 2;
+                bullReasons.push('ใกล้แนวรับ (≤1 ATR)');
+            }
+            if (pivotLows.length >= 2) {
+                const last = pivotLows[pivotLows.length - 1];
+                const prev = pivotLows[pivotLows.length - 2];
+                if (i - last.idx <= 6 && last.idx - prev.idx >= 5 && last.price < prev.price && last.rsi > prev.rsi + 1.5) {
+                    bullScore += 2;
+                    bullReasons.push('RSI Bullish Divergence');
+                }
+            }
+            if (rsi != null && prevRsi != null && rsi < 38 && rsi > prevRsi) {
+                bullScore += 1;
+                bullReasons.push('RSI ต่ำ (' + rsi.toFixed(1) + ') หันขึ้น');
+            }
+            const bullPat = isBullishPattern(bars, i);
+            if (bullPat) {
+                bullScore += 1;
+                bullReasons.push(bullPat);
+            }
+            if (avgVol20 > 0 && bars[i].volume > avgVol20 * 1.2) {
+                bullScore += 1;
+                bullReasons.push('Volume สูงกว่าค่าเฉลี่ย');
+            }
+            if (ema20.byIdx[i] != null && bars[i].close > ema20.byIdx[i]) {
+                bullScore += 1;
+                bullReasons.push('ปิดเหนือ EMA20');
+            }
+
+            let bearScore = 0;
+            const bearReasons = [];
+            const nearResist = validResists.some(function (r) {
+                return bars[i].high >= r - atr && bars[i].close <= r + atr * 0.5;
+            });
+            if (nearResist) {
+                bearScore += 2;
+                bearReasons.push('ชนโซนแนวต้าน (≤1 ATR)');
+            }
+            if (pivotHighs.length >= 2) {
+                const last = pivotHighs[pivotHighs.length - 1];
+                const prev = pivotHighs[pivotHighs.length - 2];
+                if (i - last.idx <= 6 && last.idx - prev.idx >= 5 && last.price > prev.price && last.rsi < prev.rsi - 1.5) {
+                    bearScore += 2;
+                    bearReasons.push('RSI Bearish Divergence');
+                }
+            }
+            if (rsi != null && prevRsi != null && rsi > 65 && rsi < prevRsi) {
+                bearScore += 1;
+                bearReasons.push('RSI สูง (' + rsi.toFixed(1) + ') หักลง');
+            }
+            const bearPat = isBearishPattern(bars, i);
+            if (bearPat) {
+                bearScore += 1;
+                bearReasons.push(bearPat);
+            }
+            if (avgVol20 > 0 && bars[i].volume > avgVol20 * 1.2) {
+                bearScore += 1;
+                bearReasons.push('Volume ขายสูงกว่าค่าเฉลี่ย');
+            }
+            if (ema20.byIdx[i] != null && bars[i].close < ema20.byIdx[i]) {
+                bearScore += 1;
+                bearReasons.push('ปิดต่ำกว่า EMA20');
+            }
+
+            if (bullScore >= 4 && bullScore >= bearScore && i - lastMarkerIdx >= 4) {
+                lastMarkerIdx = i;
+                markers.push({
+                    time: bars[i].time,
+                    position: 'belowBar',
+                    color: '#10b981',
+                    shape: 'arrowUp',
+                    text: '▲' + bullScore
+                });
+                const bullEntry = { idx: i, time: bars[i].time, label: bars[i].label, close: bars[i].close, score: bullScore, reasons: bullReasons };
+                bullishSignals.push(bullEntry);
+                recentSignals.push({ type: 'bull', time: bars[i].time, label: bars[i].label, close: bars[i].close, score: bullScore, reasons: bullReasons });
+            } else if (bearScore >= 4 && bearScore > bullScore && i - lastMarkerIdx >= 4) {
+                lastMarkerIdx = i;
+                markers.push({
+                    time: bars[i].time,
+                    position: 'aboveBar',
+                    color: '#f43f5e',
+                    shape: 'arrowDown',
+                    text: '▼' + bearScore
+                });
+                recentSignals.push({ type: 'bear', time: bars[i].time, label: bars[i].label, close: bars[i].close, score: bearScore, reasons: bearReasons });
+            }
+        }
+
+        let evalCount = 0;
+        let winCount = 0;
+        let sumRet = 0;
+        for (let s = 0; s < bullishSignals.length; s++) {
+            const sig = bullishSignals[s];
+            if (sig.idx + 10 < bars.length) {
+                const fwdRetPct = ((bars[sig.idx + 10].close - sig.close) / sig.close) * 100;
+                evalCount++;
+                sumRet += fwdRetPct;
+                if (fwdRetPct > 0) winCount++;
+            }
+        }
+
+        return {
+            ema20: ema20,
+            ema50: ema50,
+            ema200: ema200,
+            rsiByIdx: rsiByIdx,
+            atrByIdx: atrByIdx,
+            markers: markers,
+            recentSignals: recentSignals.slice(-6).reverse(),
+            backtest: {
+                count: evalCount,
+                winCount: winCount,
+                winRatePct: evalCount > 0 ? (winCount / evalCount) * 100 : 0,
+                avg10dPct: evalCount > 0 ? sumRet / evalCount : 0
+            }
+        };
+    }
+
+    global.AlphaZoneTechnicals = {
+        parseChartBars: parseChartBars,
+        calcEMASeries: calcEMASeries,
+        calcRSISeries: calcRSISeries,
+        calcATRSeries: calcATRSeries,
+        analyzeTechnicalSignals: analyzeTechnicalSignals
+    };
+})(window);

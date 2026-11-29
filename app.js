@@ -995,6 +995,7 @@ async function loadChartData() {
     const signal = _chartAbortController.signal;
     
     document.getElementById('chart-loading').classList.add('active');
+    setChartErrorState('');
     const requestedSymbol = currentSymbol;
     const requestedRange = currentRange;
     
@@ -1078,28 +1079,66 @@ async function loadChartData() {
             if (typeof window.refreshAICoachContextUI === 'function') window.refreshAICoachContextUI();
         } else {
             console.error("Chart API Error:", data.error);
-            const canvas = document.getElementById('priceChart');
-            if (priceChart) { priceChart.destroy(); }
-            const ctx = canvas.getContext('2d');
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.font = '14px Inter';
-            ctx.fillStyle = '#ef4444';
-            ctx.textAlign = 'center';
-            ctx.fillText('ไม่สามารถโหลดข้อมูลกราฟได้ (Yahoo API Error)', canvas.width/2, canvas.height/2);
+            if (priceChart && typeof priceChart.destroy === 'function') { priceChart.destroy(); }
+            priceChart = null;
+            renderChartSignalsStrip(null);
+            setChartErrorState('ไม่สามารถโหลดข้อมูลกราฟได้ (Yahoo API Error)');
         }
     } catch (err) {
         if (err.name === 'AbortError') return;
         document.getElementById('chart-loading').classList.remove('active');
         console.error(err);
-        const canvas = document.getElementById('priceChart');
-        if (priceChart) { priceChart.destroy(); }
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.font = '14px Inter';
-        ctx.fillStyle = '#ef4444';
-        ctx.textAlign = 'center';
-        ctx.fillText('เกิดข้อผิดพลาดในการโหลดกราฟ', canvas.width/2, canvas.height/2);
+        if (priceChart && typeof priceChart.destroy === 'function') { priceChart.destroy(); }
+        priceChart = null;
+        renderChartSignalsStrip(null);
+        setChartErrorState('เกิดข้อผิดพลาดในการโหลดกราฟ');
     }
+}
+
+function setChartErrorState(msg) {
+    const el = document.getElementById('chart-error-msg');
+    if (!el) return;
+    if (msg) {
+        el.textContent = msg;
+        el.classList.remove('hidden');
+    } else {
+        el.textContent = '';
+        el.classList.add('hidden');
+    }
+}
+
+function renderChartSignalsStrip(analysis) {
+    const strip = document.getElementById('chart-signals-strip');
+    if (!strip) return;
+    if (!analysis || (!analysis.recentSignals?.length && !(analysis.backtest && analysis.backtest.count > 0))) {
+        strip.innerHTML = '';
+        strip.classList.add('hidden');
+        return;
+    }
+
+    const parts = [];
+    const latestSig = analysis.recentSignals && analysis.recentSignals.length > 0 ? analysis.recentSignals[0] : null;
+    if (latestSig) {
+        const isBull = latestSig.type === 'bull';
+        const cls = isBull ? 'sig-bull' : 'sig-bear';
+        const arrowTxt = isBull ? '▲ กลับตัวขึ้น' : '▼ กลับตัวลง';
+        const datePart = latestSig.label ? ` (${escapeHtml(latestSig.label)})` : '';
+        parts.push(`<span class="sig-pill ${cls}">${arrowTxt} $${Number(latestSig.close).toFixed(2)}${datePart} · คะแนน ${latestSig.score}</span>`);
+        if (Array.isArray(latestSig.reasons) && latestSig.reasons.length > 0) {
+            parts.push(`<span class="sig-reasons">${latestSig.reasons.map(r => escapeHtml(r)).join(' • ')}</span>`);
+        }
+    } else {
+        parts.push(`<span class="sig-pill sig-neutral">ยังไม่พบสัญญาณกลับตัวชัดเจน (แท่งปิดแล้ว)</span>`);
+    }
+
+    if (analysis.backtest && analysis.backtest.count > 0) {
+        const bt = analysis.backtest;
+        const sign = bt.avg10dPct >= 0 ? '+' : '';
+        parts.push(`<span class="sig-pill sig-backtest">📊 Backtest ขาขึ้น 10 แท่ง: ชนะ ${bt.winCount}/${bt.count} (${bt.winRatePct.toFixed(0)}%, เฉลี่ย ${sign}${bt.avg10dPct.toFixed(1)}%)</span>`);
+    }
+
+    strip.innerHTML = parts.join('');
+    strip.classList.remove('hidden');
 }
 
 function calcRSI(prices, period = 14) {
@@ -1121,227 +1160,320 @@ function calcRSI(prices, period = 14) {
 }
 
 function renderChart(points, emaData, livePrice) {
-    const canvas = document.getElementById('priceChart');
-    if (priceChart) { priceChart.destroy(); }
-    
-    if (!points || !points.length) return;
-    
-    const closes = points.map(p => p.close);
-    const labels = points.map(p => p.label);
-    
+    const container = document.getElementById('priceChart');
+    if (!container) return;
+    if (priceChart && typeof priceChart.destroy === 'function') {
+        priceChart.destroy();
+    }
+    priceChart = null;
+    setChartErrorState('');
+
+    if (!points || !points.length || typeof LightweightCharts === 'undefined') {
+        renderChartSignalsStrip(null);
+        return;
+    }
+
+    const tech = window.AlphaZoneTechnicals;
+    const bars = tech ? tech.parseChartBars(points) : [];
+    if (!bars.length) {
+        renderChartSignalsStrip(null);
+        return;
+    }
+
+    const closes = bars.map(b => b.close);
     // RSI — show on chart badge, don't overwrite daily RSI
     const rsi = calcRSI(closes);
     const rsiBadge = document.getElementById('chart-rsi-badge');
     if (rsiBadge) {
         if (rsi != null) {
-            rsiBadge.textContent = 'RSI(14) ' + currentRange + ': ' + rsi;
+            rsiBadge.textContent = 'RSI ' + currentRange + ': ' + rsi;
             rsiBadge.style.color = rsi < 30 ? 'var(--green)' : rsi > 70 ? 'var(--red)' : 'var(--text-main)';
         } else {
             rsiBadge.textContent = '';
         }
     }
-    
-    // Colors based on theme
+
+    const supports = (currentLevelsData && currentLevelsData.symbol === currentSymbol && Array.isArray(currentLevelsData.supports))
+        ? currentLevelsData.supports.map(s => Number(s.price)).filter(n => Number.isFinite(n) && n > 0)
+        : [];
+    const resists = (currentLevelsData && currentLevelsData.symbol === currentSymbol && Array.isArray(currentLevelsData.resists))
+        ? currentLevelsData.resists.map(r => Number(r.price)).filter(n => Number.isFinite(n) && n > 0)
+        : [];
+    const analysis = tech ? tech.analyzeTechnicalSignals(bars, supports, resists) : null;
+
+    // Show ATR(14) badge if computed
+    const atrBadge = document.getElementById('chart-atr-badge');
+    if (atrBadge) {
+        let latestAtr = null;
+        if (analysis && Array.isArray(analysis.atrByIdx)) {
+            for (let i = analysis.atrByIdx.length - 1; i >= 0; i--) {
+                if (analysis.atrByIdx[i] != null) { latestAtr = analysis.atrByIdx[i]; break; }
+            }
+        }
+        atrBadge.textContent = latestAtr != null ? 'ATR $' + latestAtr.toFixed(2) : '';
+    }
+
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const gridColor = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
-    const textColor = isDark ? '#94a3b8' : '#64748b';
-    
-    const ctx = canvas.getContext('2d');
-    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    grad.addColorStop(0, isDark ? 'rgba(59,130,246,0.3)' : 'rgba(37,99,235,0.2)');
-    grad.addColorStop(1, 'rgba(59,130,246,0.0)');
-    
-    const datasets = [{
-        label: 'Price',
-        data: closes,
-        borderColor: isDark ? '#3b82f6' : '#2563eb',
-        borderWidth: 2,
-        backgroundColor: grad,
-        fill: true,
-        tension: 0.1,
-        pointRadius: 0,
-        pointHoverRadius: 6,
-        pointHitRadius: 10
-    }];
-    
-    const emaColors = ['#eab308', '#f97316', '#8b5cf6'];
-    
-    if (emaData && emaData.length > 0) {
+    const isIntraday = (currentRange === '1H' || currentRange === '4H');
+    const textColor = isDark ? '#94a3b8' : '#475569';
+    const gridColor = isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.06)';
+    const borderColor = isDark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(15, 23, 42, 0.14)';
+
+    const initW = container.clientWidth || (container.parentElement && container.parentElement.clientWidth) || 340;
+    const initH = container.clientHeight || (window.innerWidth <= 768 ? 350 : 460);
+
+    const chart = LightweightCharts.createChart(container, {
+        width: initW,
+        height: initH,
+        layout: {
+            background: { type: LightweightCharts.ColorType.Solid, color: 'transparent' },
+            textColor: textColor,
+            fontSize: window.innerWidth <= 768 ? 10 : 11,
+            fontFamily: "'IBM Plex Mono', 'Inter', sans-serif"
+        },
+        grid: {
+            vertLines: { color: gridColor },
+            horzLines: { color: gridColor }
+        },
+        crosshair: {
+            mode: LightweightCharts.CrosshairMode.Normal
+        },
+        rightPriceScale: {
+            borderColor: borderColor,
+            scaleMargins: { top: 0.08, bottom: 0.22 }
+        },
+        localization: {
+            priceFormatter: p => '$' + Number(p).toFixed(2)
+        },
+        handleScale: {
+            mouseWheel: true,
+            pinch: true
+        },
+        handleScroll: {
+            mouseWheel: false,
+            pressedMouseMove: true,
+            horzTouchDrag: true,
+            vertTouchDrag: false
+        },
+        timeScale: {
+            borderColor: borderColor,
+            timeVisible: isIntraday,
+            secondsVisible: false,
+            tickMarkFormatter: (time) => {
+                if (typeof time === 'number') {
+                    const d = new Date(time * 1000);
+                    if (isIntraday) {
+                        return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+                    }
+                    return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
+                }
+                return String(time || '');
+            }
+        }
+    });
+
+    const candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
+        upColor: '#10b981',
+        downColor: '#ef4444',
+        borderVisible: false,
+        wickUpColor: '#059669',
+        wickDownColor: '#dc2626'
+    });
+    candleSeries.setData(bars.map(b => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close
+    })));
+
+    const volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
+        priceFormat: { type: 'volume' },
+        priceScaleId: '',
+        lastValueVisible: false,
+        priceLineVisible: false
+    });
+    volumeSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0.82, bottom: 0 }
+    });
+    volumeSeries.setData(bars.map(b => ({
+        time: b.time,
+        value: b.volume,
+        color: b.close >= b.open ? 'rgba(16, 185, 129, 0.28)' : 'rgba(239, 68, 68, 0.28)'
+    })));
+
+    // Render AlphaZone's pre-warmed EMAs from backend cleanly aligned by timestamp
+    const emaColors = ['#eab308', '#f97316', '#38bdf8'];
+    const emaSeriesList = [];
+    if (Array.isArray(emaData) && emaData.length > 0) {
         emaData.forEach((ema, idx) => {
-            datasets.push({
-                label: `EMA${ema.period}`,
-                data: ema.series,
-                borderColor: emaColors[idx % emaColors.length],
-                borderWidth: 1.5,
-                borderDash: [5, 5],
-                fill: false,
-                pointRadius: 0,
-                pointHoverRadius: 0
-            });
+            if (!Array.isArray(ema.series)) return;
+            const seenEma = new Set();
+            const linePts = [];
+            for (let i = 0; i < points.length && i < ema.series.length; i++) {
+                const t = Number(points[i] && points[i].ts);
+                const val = ema.series[i];
+                if (!Number.isFinite(t) || val == null || !Number.isFinite(Number(val)) || seenEma.has(t)) continue;
+                seenEma.add(t);
+                linePts.push({ time: t, value: Number(val) });
+            }
+            linePts.sort((a, b) => a.time - b.time);
+            if (linePts.length > 0) {
+                const lSeries = chart.addSeries(LightweightCharts.LineSeries, {
+                    color: emaColors[idx % emaColors.length],
+                    lineWidth: 1.5,
+                    priceLineVisible: false,
+                    lastValueVisible: false
+                });
+                lSeries.setData(linePts);
+                emaSeriesList.push({ label: `EMA${ema.period}`, series: lSeries });
+            }
         });
     }
 
-    const isMobile = window.innerWidth <= 768;
-    const hideTicks = isMobile && (currentRange === '1H' || currentRange === '4H');
+    const markersPlugin = LightweightCharts.createSeriesMarkers(
+        candleSeries,
+        analysis && Array.isArray(analysis.markers) ? analysis.markers : []
+    );
+
+    const barsByTime = new Map();
+    bars.forEach(b => barsByTime.set(b.time, b));
+
+    // Double click anywhere on chart container to pin price quickly
+    const dblClickFn = (e) => {
+        if (!priceChart || !priceChart.candleSeries) return;
+        const rect = container.getBoundingClientRect();
+        const y = e.clientY - rect.top;
+        const clickedPrice = priceChart.candleSeries.coordinateToPrice(y);
+        if (clickedPrice != null && Number.isFinite(clickedPrice) && clickedPrice > 0) {
+            addCustomWatchLineByPrice(clickedPrice);
+        }
+    };
+    container.addEventListener('dblclick', dblClickFn);
+
+    // Click when Pin Mode is active
+    chart.subscribeClick((param) => {
+        if (!isPinMode || !param || !param.point) return;
+        const clickedPrice = candleSeries.coordinateToPrice(param.point.y);
+        if (clickedPrice != null && Number.isFinite(clickedPrice) && clickedPrice > 0) {
+            addCustomWatchLineByPrice(clickedPrice);
+            togglePinMode(false);
+        }
+    });
+
+    // Crosshair move -> Floating HUD + live dashed pin preview line
+    chart.subscribeCrosshairMove((param) => {
+        if (!priceChart || priceChart.chart !== chart) return;
+        if (!param || !param.point || param.point.x < 0 || param.point.y < 0) {
+            resetPinPreviewLine();
+            hideChartFloatHud();
+            return;
+        }
+
+        if (isPinMode) {
+            const hoverPrice = candleSeries.coordinateToPrice(param.point.y);
+            if (hoverPrice != null && Number.isFinite(hoverPrice) && hoverPrice > 0) {
+                resetPinPreviewLine();
+                priceChart.previewLine = candleSeries.createPriceLine({
+                    price: hoverPrice,
+                    color: '#a855f7',
+                    lineWidth: 1.5,
+                    lineStyle: LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true,
+                    title: `📌 $${hoverPrice.toFixed(2)}`
+                });
+            }
+        } else {
+            resetPinPreviewLine();
+        }
+
+        const cData = param.seriesData ? param.seriesData.get(candleSeries) : null;
+        if (!cData) {
+            hideChartFloatHud();
+            return;
+        }
+        const barMeta = barsByTime.get(param.time);
+        const dateLabel = (barMeta && barMeta.label) ? barMeta.label : '';
+        let emaTxt = '';
+        emaSeriesList.forEach(item => {
+            const ePoint = param.seriesData ? param.seriesData.get(item.series) : null;
+            if (ePoint && Number.isFinite(ePoint.value)) {
+                emaTxt += ` <span class="hud-ema">${escapeHtml(item.label)}: $${ePoint.value.toFixed(2)}</span>`;
+            }
+        });
+        showChartFloatHud(
+            `<span class="hud-date">${escapeHtml(dateLabel)}</span>` +
+            `<span class="hud-price">O:${cData.open.toFixed(2)} H:${cData.high.toFixed(2)} L:${cData.low.toFixed(2)} C:$${cData.close.toFixed(2)}</span>` +
+            emaTxt
+        );
+    });
+
+    chart.timeScale().fitContent();
+
+    let suppressRangeEvent = true;
+    setTimeout(() => { suppressRangeEvent = false; }, 120);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+        if (suppressRangeEvent) return;
+        const rb = document.getElementById('btn-reset-zoom');
+        if (rb) rb.classList.remove('hidden');
+    });
 
     initChartInteractions();
     hideChartFloatHud();
     const resetBtnInit = document.getElementById('btn-reset-zoom');
     if (resetBtnInit) resetBtnInit.classList.add('hidden');
 
-    const alphaCrosshairPlugin = {
-        id: 'alphaCrosshair',
-        afterDraw(chart) {
-            const { ctx, chartArea, scales } = chart;
-            if (!chartArea || !scales || !scales.y) return;
-            const isDarkTheme = document.documentElement.getAttribute('data-theme') === 'dark';
-
-            // 1. Draw Pin Preview Line when Pin Mode is active
-            if (isPinMode && Number.isFinite(pinPreviewY) && pinPreviewY >= chartArea.top && pinPreviewY <= chartArea.bottom) {
-                const pVal = scales.y.getValueForPixel(pinPreviewY);
-                ctx.save();
-                ctx.strokeStyle = '#a855f7';
-                ctx.lineWidth = 1.5;
-                ctx.setLineDash([5, 4]);
-                ctx.beginPath();
-                ctx.moveTo(chartArea.left, pinPreviewY);
-                ctx.lineTo(chartArea.right, pinPreviewY);
-                ctx.stroke();
-
-                const labelTxt = `📌 $${pVal.toFixed(2)}`;
-                ctx.font = '600 10.5px "IBM Plex Mono", monospace';
-                const txtW = ctx.measureText(labelTxt).width + 10;
-                const boxX = Math.max(chartArea.left + 4, chartArea.right - txtW - 4);
-                const boxY = Math.max(chartArea.top + 2, pinPreviewY - 22);
-                ctx.fillStyle = '#6d28d9';
-                ctx.beginPath();
-                if (ctx.roundRect) ctx.roundRect(boxX, boxY, txtW, 18, 4);
-                else ctx.rect(boxX, boxY, txtW, 18);
-                ctx.fill();
-                ctx.fillStyle = '#ffffff';
-                ctx.fillText(labelTxt, boxX + 5, boxY + 12.5);
-                ctx.restore();
+    priceChart = {
+        chart: chart,
+        candleSeries: candleSeries,
+        volumeSeries: volumeSeries,
+        emaSeriesList: emaSeriesList,
+        markersPlugin: markersPlugin,
+        bars: bars,
+        barsByTime: barsByTime,
+        priceLines: [],
+        previewLine: null,
+        resize: function () {
+            const w = container.clientWidth;
+            const h = container.clientHeight;
+            if (w > 0 && h > 0) {
+                chart.applyOptions({ width: w, height: h });
             }
-
-            // 2. Draw Subtle Vertical + Horizontal Crosshair on active point (without blocking lines)
-            const active = chart.tooltip && chart.tooltip.getActiveElements ? chart.tooltip.getActiveElements() : [];
-            if (active && active.length > 0) {
-                const pt = active[0].element;
-                if (!pt) return;
-                ctx.save();
-                ctx.strokeStyle = isDarkTheme ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.4)';
-                ctx.lineWidth = 1;
-                ctx.setLineDash([3, 3]);
-
-                // Vertical line
-                ctx.beginPath();
-                ctx.moveTo(pt.x, chartArea.top);
-                ctx.lineTo(pt.x, chartArea.bottom);
-                ctx.stroke();
-
-                // Horizontal line
-                ctx.beginPath();
-                ctx.moveTo(chartArea.left, pt.y);
-                ctx.lineTo(chartArea.right, pt.y);
-                ctx.stroke();
-
-                // Highlight dot
-                ctx.setLineDash([]);
-                ctx.fillStyle = isDarkTheme ? '#60a5fa' : '#2563eb';
-                ctx.beginPath();
-                ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.strokeStyle = isDarkTheme ? '#09090b' : '#ffffff';
-                ctx.lineWidth = 1.5;
-                ctx.stroke();
-                ctx.restore();
-            }
+        },
+        resetZoom: function () {
+            suppressRangeEvent = true;
+            chart.timeScale().fitContent();
+            setTimeout(() => { suppressRangeEvent = false; }, 120);
+            const rb = document.getElementById('btn-reset-zoom');
+            if (rb) rb.classList.add('hidden');
+        },
+        destroy: function () {
+            resetPinPreviewLine();
+            container.removeEventListener('dblclick', dblClickFn);
+            try { markersPlugin.setMarkers([]); } catch (e) {}
+            try { chart.remove(); } catch (e) {}
         }
     };
 
-    priceChart = new Chart(canvas, {
-        type: 'line',
-        data: { labels, datasets },
-        plugins: [alphaCrosshairPlugin],
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            layout: {
-                padding: isMobile ? { left: 2, right: 2, top: 6, bottom: 0 } : { left: 4, right: 4, top: 8, bottom: 0 }
-            },
-            interaction: { mode: 'index', intersect: false },
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    enabled: false,
-                    external: updateChartHudFromTooltip
-                },
-                zoom: {
-                    pan: {
-                        enabled: !isMobile,
-                        mode: 'x',
-                        onPanComplete: () => {
-                            const rb = document.getElementById('btn-reset-zoom');
-                            if (rb) rb.classList.remove('hidden');
-                        }
-                    },
-                    zoom: {
-                        wheel: { enabled: true, modifierKey: 'ctrl' },
-                        pinch: { enabled: true },
-                        mode: 'x',
-                        onZoomComplete: () => {
-                            const rb = document.getElementById('btn-reset-zoom');
-                            if (rb) rb.classList.remove('hidden');
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: {
-                    grid: { display: false },
-                    bounds: 'data',
-                    offset: false,
-                    ticks: {
-                        display: !hideTicks,
-                        color: textColor,
-                        maxTicksLimit: isMobile ? 4 : 6,
-                        maxRotation: 0,
-                        minRotation: 0,
-                        autoSkip: true,
-                        padding: isMobile ? 4 : 6,
-                        font: { size: isMobile ? 9.5 : 11 },
-                        align: 'inner'
-                    }
-                },
-                y: {
-                    position: 'right',
-                    grid: { color: gridColor, drawBorder: false },
-                    ticks: {
-                        color: textColor,
-                        padding: isMobile ? 4 : 6,
-                        font: { size: isMobile ? 10 : 11, family: 'IBM Plex Mono' },
-                        callback: v => '$' + v
-                    }
-                }
-            }
-        }
-    });
-    
+    renderChartSignalsStrip(analysis);
     addChartAnnotations();
 }
 
 function addChartAnnotations() {
-    if (!priceChart || !currentLevelsData) return;
-    
+    if (!priceChart || !priceChart.candleSeries) return;
+
+    const candleSeries = priceChart.candleSeries;
+    // Clear previous S/R and pin lines
+    if (Array.isArray(priceChart.priceLines)) {
+        priceChart.priceLines.forEach(line => {
+            try { candleSeries.removePriceLine(line); } catch (e) {}
+        });
+    }
+    priceChart.priceLines = [];
+
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const sColor = isDark ? 'rgba(34, 197, 94, 0.4)' : 'rgba(22, 163, 74, 0.4)';
-    const rColor = isDark ? 'rgba(239, 68, 68, 0.4)' : 'rgba(220, 38, 38, 0.4)';
-
-    const annotations = {};
-
-    const isMobileAnno = window.innerWidth <= 768;
-    const annoFontSize = isMobileAnno ? 9 : 10;
-    const annoYAdj = isMobileAnno ? -8 : -10;
+    const sColor = isDark ? 'rgba(34, 197, 94, 0.78)' : '#16a34a';
+    const rColor = isDark ? 'rgba(239, 68, 68, 0.78)' : '#dc2626';
 
     const activeStockObj = (typeof allStocks !== 'undefined' && Array.isArray(allStocks))
         ? allStocks.find(s => s.symbol === currentSymbol)
@@ -1351,72 +1483,74 @@ function addChartAnnotations() {
         || (latestChartArgs && latestChartArgs.livePrice)
         || (activeStockObj && activeStockObj.price)
         || null;
-    const pinLabelBg = isDark ? 'rgba(24, 24, 27, 0.82)' : 'rgba(255, 255, 255, 0.88)';
-    customLines.forEach((p, i) => {
+
+    // 1. User Watch Pins
+    customLines.forEach((p) => {
         const dirArrow = curRefPrice ? (p >= curRefPrice ? '▲' : '▼') : '';
-        annotations['customLine'+i] = {
-            type: 'line', yMin: p, yMax: p, borderColor: '#8b5cf6', borderWidth: 1.8, borderDash: [5, 4],
-            label: {
-                display: true,
-                content: `📌 ${dirArrow} $${Number(p).toFixed(2)}`,
-                position: 'start',
-                backgroundColor: pinLabelBg,
-                color: '#a78bfa',
-                padding: { x: 5, y: 2 },
-                borderRadius: 4,
-                font: { size: annoFontSize, family: 'IBM Plex Mono', weight: '600' },
-                yAdjust: annoYAdj
-            }
-        };
+        priceChart.priceLines.push(candleSeries.createPriceLine({
+            price: Number(p),
+            color: '#8b5cf6',
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `📌 ${dirArrow}`
+        }));
     });
 
-    const supports = currentLevelsData.supports || [];
-    const resists = currentLevelsData.resists || [];
-    
-    supports.forEach((s, i) => {
-        annotations['s'+i] = {
-            type: 'line', yMin: s.price, yMax: s.price,
-            borderColor: sColor, borderWidth: 1.5, borderDash: [4, 4],
-            label: { display: true, content: 'S'+(i+1)+' $'+s.price.toFixed(2), position: 'end', yAdjust: annoYAdj, backgroundColor: 'transparent', color: sColor, font: {family: 'IBM Plex Mono', size: annoFontSize, weight: '600'} }
-        };
-    });
-    
-    [...resists].reverse().forEach((r, i) => {
-        annotations['r'+i] = {
-            type: 'line', yMin: r.price, yMax: r.price,
-            borderColor: rColor, borderWidth: 1.5, borderDash: [4, 4],
-            label: { display: true, content: 'R'+(resists.length-i)+' $'+r.price.toFixed(2), position: 'end', yAdjust: annoYAdj, backgroundColor: 'transparent', color: rColor, font: {family: 'IBM Plex Mono', size: annoFontSize, weight: '600'} }
-        };
-    });
-    
-    // Fallback EMA200D reference line when chart range (<200 bars like 1D 6mo) cannot plot curved EMA200
-    const emaSeries0 = latestChartArgs && latestChartArgs.emaData && latestChartArgs.emaData[0] && latestChartArgs.emaData[0].series;
-    const validEmaPts = Array.isArray(emaSeries0) ? emaSeries0.filter(v => v != null).length : 0;
-    if (validEmaPts < 2 && currentLevelsData && currentLevelsData.ema && currentLevelsData.ema.daily && (currentRange === '1D' || currentRange === 'YTD')) {
-        const ema200Val = Number(currentLevelsData.ema.daily);
-        if (Number.isFinite(ema200Val)) {
-            annotations['ema200Ref'] = {
-                type: 'line',
-                yMin: ema200Val,
-                yMax: ema200Val,
-                borderColor: 'rgba(234, 179, 8, 0.7)',
-                borderWidth: 1.5,
-                borderDash: [6, 4],
-                label: {
-                    display: true,
-                    content: 'EMA200D $' + ema200Val.toFixed(2),
-                    position: 'start',
-                    yAdjust: annoYAdj,
-                    backgroundColor: 'transparent',
+    if (currentLevelsData) {
+        const supports = currentLevelsData.supports || [];
+        const resists = currentLevelsData.resists || [];
+
+        // 2. Support Lines S1-S3
+        supports.forEach((s, i) => {
+            priceChart.priceLines.push(candleSeries.createPriceLine({
+                price: Number(s.price),
+                color: sColor,
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: 'S' + (i + 1)
+            }));
+        });
+
+        // 3. Resistance Lines R1-R3
+        [...resists].reverse().forEach((r, i) => {
+            priceChart.priceLines.push(candleSeries.createPriceLine({
+                price: Number(r.price),
+                color: rColor,
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: 'R' + (resists.length - i)
+            }));
+        });
+
+        // 4. Fallback EMA200D reference line when chart range (<200 bars) has < 2 plotted points
+        const emaSeries0 = latestChartArgs && latestChartArgs.emaData && latestChartArgs.emaData[0] && latestChartArgs.emaData[0].series;
+        const validEmaPts = Array.isArray(emaSeries0) ? emaSeries0.filter(v => v != null).length : 0;
+        if (validEmaPts < 2 && currentLevelsData.ema && currentLevelsData.ema.daily && (currentRange === '1D' || currentRange === 'YTD')) {
+            const ema200Val = Number(currentLevelsData.ema.daily);
+            if (Number.isFinite(ema200Val)) {
+                priceChart.priceLines.push(candleSeries.createPriceLine({
+                    price: ema200Val,
                     color: '#eab308',
-                    font: { family: 'IBM Plex Mono', size: annoFontSize, weight: '600' }
-                }
-            };
+                    lineWidth: 1,
+                    lineStyle: LightweightCharts.LineStyle.Dotted,
+                    axisLabelVisible: true,
+                    title: 'EMA200D'
+                }));
+            }
+        }
+
+        // Refresh reversal markers + backtest now that S/R levels are loaded (avoids async race)
+        if (window.AlphaZoneTechnicals && Array.isArray(priceChart.bars) && priceChart.bars.length > 0 && priceChart.markersPlugin) {
+            const supPrices = supports.map(s => Number(s.price)).filter(n => Number.isFinite(n) && n > 0);
+            const resPrices = resists.map(r => Number(r.price)).filter(n => Number.isFinite(n) && n > 0);
+            const updatedAnalysis = window.AlphaZoneTechnicals.analyzeTechnicalSignals(priceChart.bars, supPrices, resPrices);
+            priceChart.markersPlugin.setMarkers(updatedAnalysis.markers || []);
+            renderChartSignalsStrip(updatedAnalysis);
         }
     }
-
-    priceChart.options.plugins.annotation = { annotations };
-    priceChart.update();
 }
 
 // --- Market Movers ---
@@ -1759,7 +1893,13 @@ if (originalOpenDetail) {
 
 // ================== FLOATING CROSSHAIR HUD & PRECISION PIN INTERACTIONS ==================
 let isPinMode = false;
-let pinPreviewY = null;
+
+function resetPinPreviewLine() {
+    if (priceChart && priceChart.previewLine && priceChart.candleSeries) {
+        try { priceChart.candleSeries.removePriceLine(priceChart.previewLine); } catch (e) {}
+        priceChart.previewLine = null;
+    }
+}
 
 function showChartFloatHud(html) {
     const hud = document.getElementById('chart-float-hud');
@@ -1779,31 +1919,9 @@ function hideChartFloatHud() {
     hud.classList.remove('is-visible');
 }
 
-function updateChartHudFromTooltip(context) {
-    const { tooltip } = context;
-    if (!tooltip || tooltip.opacity === 0 || !tooltip.dataPoints || !tooltip.dataPoints.length) {
-        hideChartFloatHud();
-        return;
-    }
-    const dateLabel = tooltip.title && tooltip.title[0] ? tooltip.title[0] : '';
-    let priceVal = null;
-    let emaTxt = '';
-    tooltip.dataPoints.forEach(dp => {
-        if (dp.datasetIndex === 0) priceVal = dp.parsed.y;
-        else if (dp.parsed && dp.parsed.y != null) {
-            emaTxt += ` <span class="hud-ema">${escapeHtml(dp.dataset.label)}: $${dp.parsed.y.toFixed(2)}</span>`;
-        }
-    });
-    if (priceVal == null) {
-        hideChartFloatHud();
-        return;
-    }
-    showChartFloatHud(`<span class="hud-date">${escapeHtml(dateLabel)}</span><span class="hud-price">$${priceVal.toFixed(2)}</span>${emaTxt}`);
-}
-
 window.togglePinMode = function(forceState) {
     isPinMode = typeof forceState === 'boolean' ? forceState : !isPinMode;
-    pinPreviewY = null;
+    if (!isPinMode) resetPinPreviewLine();
     const btn = document.getElementById('btn-pin-mode');
     const container = document.querySelector('.canvas-container');
     if (btn) btn.classList.toggle('active', isPinMode);
@@ -1813,7 +1931,6 @@ window.togglePinMode = function(forceState) {
     } else {
         hideChartFloatHud();
     }
-    if (priceChart) priceChart.draw();
 };
 
 window.toggleManualPinBar = function(forceOpen) {
@@ -1853,89 +1970,25 @@ window.pinCurrentLivePrice = function() {
     }
 };
 
-function getPriceFromEvent(e) {
-    if (!priceChart) return null;
-    const canvasPosition = Chart.helpers.getRelativePosition(e, priceChart);
-    const dataY = priceChart.scales.y.getValueForPixel(canvasPosition.y);
-    return { price: dataY, y: canvasPosition.y };
-}
-
-function chartDoubleClickHandler(e) {
-    const res = getPriceFromEvent(e);
-    if (res && res.price > 0) addCustomWatchLineByPrice(res.price);
-}
-
-function chartPointerMoveHandler(e) {
-    if (!isPinMode || !priceChart) return;
-    const src = (e.touches && e.touches[0]) ? e.touches[0] : e;
-    const res = getPriceFromEvent(src);
-    if (res) {
-        pinPreviewY = res.y;
-        priceChart.draw();
+function chartTouchEndHudHandler() {
+    if (!isPinMode) {
+        hideChartFloatHud();
     }
-}
-
-function chartClickPinHandler(e) {
-    if (!isPinMode || !priceChart) return;
-    const res = getPriceFromEvent(e);
-    if (res && res.price > 0) {
-        addCustomWatchLineByPrice(res.price);
-        togglePinMode(false);
-    }
-}
-
-function chartTouchEndPinHandler(e) {
-    if (!priceChart) return;
-    if (isPinMode) {
-        const touch = e.changedTouches && e.changedTouches[0];
-        if (!touch) return;
-        const res = getPriceFromEvent(touch);
-        if (res && res.price > 0) {
-            e.preventDefault();
-            addCustomWatchLineByPrice(res.price);
-            togglePinMode(false);
-        }
-        return;
-    }
-    // Hide floating crosshair pill & active point when finger lifts off chart
-    hideChartFloatHud();
-    if (priceChart.setActiveElements) priceChart.setActiveElements([]);
-    if (priceChart.tooltip && priceChart.tooltip.setActiveElements) priceChart.tooltip.setActiveElements([], { x: 0, y: 0 });
-    priceChart.update('none');
 }
 
 function chartMouseLeaveHandler() {
-    pinPreviewY = null;
+    resetPinPreviewLine();
     hideChartFloatHud();
-    if (priceChart) {
-        if (priceChart.setActiveElements) priceChart.setActiveElements([]);
-        if (priceChart.tooltip && priceChart.tooltip.setActiveElements) priceChart.tooltip.setActiveElements([], { x: 0, y: 0 });
-        priceChart.update('none');
-    }
 }
 
 function initChartInteractions() {
-    const canvas = document.getElementById('priceChart');
-    if (!canvas) return;
+    const container = document.getElementById('priceChart');
+    if (!container) return;
 
-    if (canvas._hammer) {
-        canvas._hammer.destroy();
-        canvas._hammer = null;
-    }
-
-    canvas.removeEventListener('dblclick', chartDoubleClickHandler);
-    canvas.removeEventListener('mousemove', chartPointerMoveHandler);
-    canvas.removeEventListener('touchmove', chartPointerMoveHandler);
-    canvas.removeEventListener('click', chartClickPinHandler);
-    canvas.removeEventListener('touchend', chartTouchEndPinHandler);
-    canvas.removeEventListener('mouseleave', chartMouseLeaveHandler);
-
-    canvas.addEventListener('dblclick', chartDoubleClickHandler);
-    canvas.addEventListener('mousemove', chartPointerMoveHandler);
-    canvas.addEventListener('touchmove', chartPointerMoveHandler, { passive: true });
-    canvas.addEventListener('click', chartClickPinHandler);
-    canvas.addEventListener('touchend', chartTouchEndPinHandler);
-    canvas.addEventListener('mouseleave', chartMouseLeaveHandler);
+    container.removeEventListener('touchend', chartTouchEndHudHandler);
+    container.removeEventListener('mouseleave', chartMouseLeaveHandler);
+    container.addEventListener('touchend', chartTouchEndHudHandler, { passive: true });
+    container.addEventListener('mouseleave', chartMouseLeaveHandler);
 
     const pinInput = document.getElementById('pin-price-input');
     if (pinInput && !pinInput.dataset.boundEnter) {
@@ -1952,12 +2005,11 @@ function initChartInteractions() {
 // Add Keyboard Shortcut (Alt + H)
 document.addEventListener('keydown', function(e) {
     if (e.altKey && e.key.toLowerCase() === 'h') {
-        if (!priceChart) return;
-        // ปักหมุดที่ราคาสุดท้าย (Live Price)
-        const lastIdx = priceChart.data.datasets[0].data.length - 1;
-        if (lastIdx >= 0) {
-            const currentPrice = priceChart.data.datasets[0].data[lastIdx];
-            if (currentPrice) addCustomWatchLineByPrice(currentPrice);
+        if (!priceChart || !Array.isArray(priceChart.bars) || !priceChart.bars.length) return;
+        const lastBar = priceChart.bars[priceChart.bars.length - 1];
+        const currentPrice = (latestChartArgs && latestChartArgs.livePrice) || (lastBar && lastBar.close);
+        if (currentPrice && Number.isFinite(Number(currentPrice))) {
+            addCustomWatchLineByPrice(Number(currentPrice));
         }
     }
 });
