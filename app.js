@@ -34,6 +34,7 @@ let latestChartArgs = null;
 let currentLevelsData = null;
 window.currentLevelsData = null;
 let currentChartMode = 'alphazone';
+let currentChartStyle = safeGet('AZ_CHART_STYLE', 'candle') === 'line' ? 'line' : 'candle';
 let isTradingViewScriptLoaded = false;
 let currentTradingViewSymbol = '';
 let currentScreener = null;
@@ -1272,20 +1273,36 @@ function renderChart(points, emaData, livePrice) {
         }
     });
 
-    const candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        borderVisible: false,
-        wickUpColor: '#059669',
-        wickDownColor: '#dc2626'
-    });
-    candleSeries.setData(bars.map(b => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close
-    })));
+    syncChartStyleUI();
+
+    let candleSeries;
+    if (currentChartStyle === 'line') {
+        candleSeries = chart.addSeries(LightweightCharts.AreaSeries, {
+            lineColor: isDark ? '#3b82f6' : '#2563eb',
+            topColor: isDark ? 'rgba(59, 130, 246, 0.34)' : 'rgba(37, 99, 235, 0.24)',
+            bottomColor: 'rgba(59, 130, 246, 0.02)',
+            lineWidth: 2
+        });
+        candleSeries.setData(bars.map(b => ({
+            time: b.time,
+            value: b.close
+        })));
+    } else {
+        candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
+            upColor: '#10b981',
+            downColor: '#ef4444',
+            borderVisible: false,
+            wickUpColor: '#059669',
+            wickDownColor: '#dc2626'
+        });
+        candleSeries.setData(bars.map(b => ({
+            time: b.time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close
+        })));
+    }
 
     const volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
         priceFormat: { type: 'volume' },
@@ -1401,9 +1418,16 @@ function renderChart(points, emaData, livePrice) {
                 emaTxt += ` <span class="hud-ema">${escapeHtml(item.label)}: $${ePoint.value.toFixed(2)}</span>`;
             }
         });
+        let priceTxt = '';
+        if (currentChartStyle === 'line' || cData.open == null) {
+            const pVal = barMeta ? barMeta.close : cData.value;
+            priceTxt = `<span class="hud-price">$${Number(pVal).toFixed(2)}</span>`;
+        } else {
+            priceTxt = `<span class="hud-price">O:${cData.open.toFixed(2)} H:${cData.high.toFixed(2)} L:${cData.low.toFixed(2)} C:$${cData.close.toFixed(2)}</span>`;
+        }
         showChartFloatHud(
             `<span class="hud-date">${escapeHtml(dateLabel)}</span>` +
-            `<span class="hud-price">O:${cData.open.toFixed(2)} H:${cData.high.toFixed(2)} L:${cData.low.toFixed(2)} C:$${cData.close.toFixed(2)}</span>` +
+            priceTxt +
             emaTxt
         );
     });
@@ -2300,7 +2324,9 @@ function initWorkspaceControls() {
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
         if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
 
-        if (e.key === 'Escape' && document.body.classList.contains('chart-focus-mode')) {
+        if (e.key === 'Escape' && document.body.classList.contains('chart-true-fullscreen')) {
+            toggleChartFullscreen(false);
+        } else if (e.key === 'Escape' && document.body.classList.contains('chart-focus-mode')) {
             toggleChartFocusMode(false);
         } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
             if (elDetailContent && !elDetailContent.classList.contains('hidden')) {
@@ -2310,6 +2336,44 @@ function initWorkspaceControls() {
         }
     });
 }
+
+function syncChartStyleUI() {
+    const btnCandle = document.getElementById('btn-style-candle');
+    const btnLine = document.getElementById('btn-style-line');
+    const legend = document.getElementById('chart-style-legend');
+    if (btnCandle) btnCandle.classList.toggle('active', currentChartStyle === 'candle');
+    if (btnLine) btnLine.classList.toggle('active', currentChartStyle === 'line');
+    if (legend) {
+        legend.innerHTML = currentChartStyle === 'line'
+            ? '<span class="dot blue"></span> ราคาปิด'
+            : '<span class="dot candle"></span> แท่งเทียน';
+    }
+}
+
+window.setChartStyle = function(style) {
+    const next = style === 'line' ? 'line' : 'candle';
+    if (next === currentChartStyle) return;
+    currentChartStyle = next;
+    safeSet('AZ_CHART_STYLE', next);
+    syncChartStyleUI();
+    if (latestChartArgs && latestChartArgs.points) {
+        renderChart(latestChartArgs.points, latestChartArgs.emaData || [], latestChartArgs.livePrice);
+    }
+};
+
+window.toggleChartFullscreen = function(forceState) {
+    const isFull = typeof forceState === 'boolean'
+        ? forceState
+        : !document.body.classList.contains('chart-true-fullscreen');
+    document.body.classList.toggle('chart-true-fullscreen', isFull);
+    const btn = document.getElementById('btn-chart-fullscreen');
+    const icon = document.getElementById('icon-chart-fullscreen');
+    const lbl = document.getElementById('lbl-chart-fullscreen');
+    if (btn) btn.classList.toggle('active', isFull);
+    if (icon) icon.className = isFull ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line';
+    if (lbl) lbl.textContent = isFull ? 'ออกเต็มจอ' : 'เต็มจอ';
+    resizeActiveChartSmoothly();
+};
 
 window.toggleLeftPanel = function(forceCollapsed) {
     const panel = document.getElementById('list-panel');
