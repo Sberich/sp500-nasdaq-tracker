@@ -24,13 +24,13 @@
 
     <!-- Lightweight Charts (TradingView Engine) & AlphaZone Technicals -->
     <script src="vendor/lightweight-charts.standalone.production.js"></script>
-    <script src="technicals.js?v=2_stage"></script>
+    <script src="technicals.js?v=3_stage_guide"></script>
 
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' fill='none'><defs><filter id='g' x='-50%' y='-50%' width='200%' height='200%'><feGaussianBlur stdDeviation='3' result='b1'/><feGaussianBlur stdDeviation='8' result='b2'/><feMerge><feMergeNode in='b2'/><feMergeNode in='b1'/><feMergeNode in='SourceGraphic'/></feMerge></filter></defs><path d='M 0 50 L 25 50 L 45 10 L 60 90 L 75 50 L 100 50' stroke='%2300ffff' stroke-width='12' stroke-linecap='round' stroke-linejoin='round' filter='url(%23g)'/></svg>">
 
     <!-- CSS -->
-    <link rel="stylesheet" href="style.css?v=28_stage_clean">
+    <link rel="stylesheet" href="style.css?v=29_stage_guide">
 </head>
 <body>
 
@@ -281,7 +281,7 @@
                         <div class="ct-divider"></div>
                         <div class="ct-pills" id="ct-pills">
                             <span class="ct-chip" id="ct-trend">—</span>
-                            <span class="ct-chip" id="ct-stage" style="display:none;">—</span>
+                            <button type="button" class="ct-chip ct-stage-btn" id="ct-stage" style="display:none;" onclick="toggleWeinsteinPopover()" title="กดเพื่ออ่านคำอธิบายทั้ง 4 Stage">—</button>
                             <span class="ct-chip mono" id="ct-ema" style="display:none;">EMA —</span>
                             <span class="ct-chip mono" id="ct-s1">S1: —</span>
                             <span class="ct-chip mono" id="ct-r1">R1: —</span>
@@ -615,7 +615,7 @@
         <i class="ri-robot-2-line"></i>
     </button>
 
-    <script src="app.js?v=26_stage_clean"></script>
+    <script src="app.js?v=27_stage_guide"></script>
     <script src="ai-chat.js?v=coach_5pillar_v6"></script>
 <style>
 /* Premium About Modal */
@@ -720,6 +720,19 @@
     </div>
   </div>
 </div>
+</div>
+<!-- Stan Weinstein 4-Stage Reference Popover -->
+<div id="weinstein-backdrop" class="weinstein-backdrop hidden" onclick="closeWeinsteinPopover()">
+  <div id="weinstein-popover" class="weinstein-popover glass" role="dialog" aria-modal="true" aria-label="คู่มือ 4 ช่วงชีวิต Stan Weinstein" onclick="event.stopPropagation()">
+    <div class="wp-header">
+      <div>
+        <div class="wp-title"><i class="ri-book-open-line"></i> คู่มือ 4 ช่วงชีวิต (Stan Weinstein)</div>
+        <div class="wp-sub" id="wp-sub">กดทบทวนความหมายและกลยุทธ์ของแต่ละ Stage</div>
+      </div>
+      <button type="button" class="wp-close" onclick="closeWeinsteinPopover()" aria-label="ปิดคู่มือ"><i class="ri-close-line"></i></button>
+    </div>
+    <div class="wp-body" id="wp-body"></div>
+  </div>
 </div>
 <script>
 function openAbout() { document.getElementById('about-modal').classList.add('open'); }

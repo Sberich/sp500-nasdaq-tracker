@@ -853,7 +853,7 @@ function renderLiveLevels(data) {
     const [tCls, tIcon, tLabel] = trendMap[data.trend] || ['sideways', 'ri-subtract-line', '—'];
     const wStage = data.weinstein && data.weinstein.stage ? data.weinstein : null;
     const stagePillHtml = wStage
-        ? ` <span class="stage-badge stage-${wStage.stage}" title="${escapeHtml(wStage.advice || '')} (MA30W $${wStage.ma30w} | ความชัน 4W: ${wStage.slopePct4w >= 0 ? '+' : ''}${wStage.slopePct4w}%)">${escapeHtml(wStage.label)}</span>`
+        ? ` <button type="button" class="stage-badge stage-${wStage.stage}" onclick="toggleWeinsteinPopover()" title="กดเพื่ออ่านคำอธิบายทั้ง 4 Stage (${escapeHtml(wStage.advice || '')})">${escapeHtml(wStage.label)} <i class="ri-information-line"></i></button>`
         : '';
     document.getElementById('trend-badge-wrap').innerHTML = `<span class="trend-badge ${tCls}"><i class="${tIcon}"></i> ${tLabel}</span>${stagePillHtml}`;
     
@@ -1129,7 +1129,9 @@ function renderChartSignalsStrip(analysis) {
     if (wInfo && wInfo.stage) {
         const sNum = wInfo.stage;
         const maNote = wInfo.maVal ? ` (${wInfo.maLabel} $${wInfo.maVal})` : (wInfo.ma30w ? ` (MA30W $${wInfo.ma30w})` : '');
-        parts.push(`<span class="sig-pill stage-${sNum}" title="${escapeHtml(wInfo.advice || '')}">${escapeHtml(wInfo.label)}${escapeHtml(maNote)}</span>`);
+        parts.push(`<button type="button" class="sig-pill sig-stage-btn stage-${sNum}" onclick="toggleWeinsteinPopover()" title="กดเพื่อดูคู่มือ Stage 1–4">${escapeHtml(wInfo.label)}${escapeHtml(maNote)} <i class="ri-information-line"></i></button>`);
+    } else {
+        parts.push(`<button type="button" class="sig-pill sig-neutral sig-stage-btn" onclick="toggleWeinsteinPopover()" title="กดเพื่ออ่านคำอธิบาย Stage 1–4"><i class="ri-book-open-line"></i> คู่มือ 4 Stage</button>`);
     }
     const latestSig = analysis.recentSignals && analysis.recentSignals.length > 0 ? analysis.recentSignals[0] : null;
     if (latestSig) {
@@ -2354,6 +2356,13 @@ function initWorkspaceControls() {
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
         if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
 
+        if (e.key === 'Escape') {
+            const wBackdrop = document.getElementById('weinstein-backdrop');
+            if (wBackdrop && !wBackdrop.classList.contains('hidden')) {
+                closeWeinsteinPopover();
+                return;
+            }
+        }
         if (e.key === 'Escape' && document.body.classList.contains('chart-true-fullscreen')) {
             toggleChartFullscreen(false);
         } else if (e.key === 'Escape' && document.body.classList.contains('chart-focus-mode')) {
@@ -2516,9 +2525,9 @@ function syncCompactTelemetry() {
         const w = currentLevelsData && currentLevelsData.weinstein;
         if (w && w.stage) {
             ctStage.style.display = 'inline-flex';
-            ctStage.textContent = w.label;
-            ctStage.title = w.advice || '';
-            ctStage.className = 'ct-chip stage-' + w.stage;
+            ctStage.innerHTML = `${escapeHtml(w.label)} <i class="ri-information-line" style="font-size:11px;opacity:0.85;"></i>`;
+            ctStage.title = 'กดเพื่ออ่านคำอธิบายทั้ง 4 Stage';
+            ctStage.className = 'ct-chip ct-stage-btn stage-' + w.stage;
         } else {
             ctStage.style.display = 'none';
         }
@@ -2572,4 +2581,53 @@ window.pinPriceFromAI = function(price) {
         return true;
     }
     return false;
+};
+
+// Stan Weinstein 4-Stage Reference Popover
+window.closeWeinsteinPopover = function() {
+    const bd = document.getElementById('weinstein-backdrop');
+    if (bd) bd.classList.add('hidden');
+};
+
+window.toggleWeinsteinPopover = function(forceOpen) {
+    const bd = document.getElementById('weinstein-backdrop');
+    const bodyEl = document.getElementById('wp-body');
+    const subEl = document.getElementById('wp-sub');
+    if (!bd || !bodyEl) return;
+    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : bd.classList.contains('hidden');
+    if (!willOpen) {
+        bd.classList.add('hidden');
+        return;
+    }
+    const guide = (window.AlphaZoneTechnicals && window.AlphaZoneTechnicals.STAGE_GUIDE) || [];
+    const liveW = (currentLevelsData && currentLevelsData.symbol === currentSymbol && currentLevelsData.weinstein) || null;
+    const activeStage = liveW ? liveW.stage : null;
+    if (subEl) {
+        subEl.textContent = currentSymbol
+            ? `${currentSymbol} — กดทบทวนความหมายและกลยุทธ์ของแต่ละ Stage`
+            : 'กดทบทวนความหมายและกลยุทธ์ของแต่ละ Stage';
+    }
+    let html = '';
+    if (liveW) {
+        const slopeSign = liveW.slopePct4w >= 0 ? '+' : '';
+        const distSign = liveW.pctFromMa30 >= 0 ? '+' : '';
+        html += `<div class="wp-current-box">
+            <div style="font-weight:800;margin-bottom:3px;">สถานะปัจจุบัน (${escapeHtml(currentSymbol)}): ${escapeHtml(liveW.label)}</div>
+            <div style="color:var(--text-muted);margin-bottom:4px;">MA30W: <strong>$${liveW.ma30w}</strong> (${distSign}${liveW.pctFromMa30}%) • ความชัน 4 สัปดาห์: <strong>${slopeSign}${liveW.slopePct4w}%</strong></div>
+            <div>${escapeHtml(liveW.advice || '')}</div>
+        </div>`;
+    }
+    guide.forEach(item => {
+        const isActive = activeStage === item.stage;
+        html += `<div class="wp-stage-card stage-${item.stage}${isActive ? ' is-active-stage' : ''}">
+            <div class="wp-stage-head">
+                <span class="wp-stage-name">${escapeHtml(item.title)}</span>
+                ${isActive ? '<span class="wp-now-tag">สถานะหุ้นนี้</span>' : `<span class="wp-stage-short">${escapeHtml(item.short)}</span>`}
+            </div>
+            <div class="wp-stage-desc">${escapeHtml(item.meaning)}</div>
+            <div class="wp-stage-strat"><strong>กลยุทธ์:</strong> ${escapeHtml(item.strategy)}</div>
+        </div>`;
+    });
+    bodyEl.innerHTML = html;
+    bd.classList.remove('hidden');
 };
