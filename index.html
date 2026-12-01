@@ -24,13 +24,13 @@
 
     <!-- Lightweight Charts (TradingView Engine) & AlphaZone Technicals -->
     <script src="vendor/lightweight-charts.standalone.production.js"></script>
-    <script src="technicals.js?v=3_stage_guide"></script>
+    <script src="technicals.js?v=4_pro_tools"></script>
 
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' fill='none'><defs><filter id='g' x='-50%' y='-50%' width='200%' height='200%'><feGaussianBlur stdDeviation='3' result='b1'/><feGaussianBlur stdDeviation='8' result='b2'/><feMerge><feMergeNode in='b2'/><feMergeNode in='b1'/><feMergeNode in='SourceGraphic'/></feMerge></filter></defs><path d='M 0 50 L 25 50 L 45 10 L 60 90 L 75 50 L 100 50' stroke='%2300ffff' stroke-width='12' stroke-linecap='round' stroke-linejoin='round' filter='url(%23g)'/></svg>">
 
     <!-- CSS -->
-    <link rel="stylesheet" href="style.css?v=29_stage_guide">
+    <link rel="stylesheet" href="style.css?v=30_pro_tools">
 </head>
 <body>
 
@@ -418,6 +418,15 @@
                                             <button type="button" class="hud-btn" id="btn-pin-manual" onclick="toggleManualPinBar()" title="พิมพ์ราคาที่ต้องการปักหมุด">
                                                 <i class="ri-add-line"></i> <span>ใส่ราคา</span>
                                             </button>
+                                            <button type="button" class="hud-btn" id="btn-toggle-poc" onclick="toggleChartOverlay('poc')" title="เปิด/ปิดเส้น POC (Point of Control) & Value Area">
+                                                <i class="ri-bar-chart-horizontal-line"></i> <span>POC</span>
+                                            </button>
+                                            <button type="button" class="hud-btn" id="btn-toggle-fib" onclick="toggleChartOverlay('fib')" title="เปิด/ปิดระดับ Fibonacci (38.2%–161.8%)">
+                                                <i class="ri-git-commit-line"></i> <span>Fib</span>
+                                            </button>
+                                            <button type="button" class="hud-btn" id="btn-toggle-avwap" onclick="toggleAvwapMode()" title="Anchored VWAP — กดแล้วคลิกแท่งเทียนเพื่อย้ายจุดเริ่มคำนวณทุนเฉลี่ยตลาด">
+                                                <i class="ri-focus-2-line"></i> <span>AVWAP</span>
+                                            </button>
                                         </div>
                                         <div class="chart-pin-controls">
                                             <button type="button" class="hud-btn hidden" id="btn-reset-zoom" title="รีเซ็ตการซูมกราฟ">
@@ -481,6 +490,14 @@
                                 <span class="tag">Pivot ×1</span>
                                 <span class="tag">Round Number ×1</span>
                             </div>
+                        </div>
+
+                        <!-- Earnings Countdown & Quarter History -->
+                        <div class="about-card glass" id="d-earnings-box" style="display:none;">
+                        </div>
+
+                        <!-- Peer Comparison (Same Sector) -->
+                        <div class="about-card glass" id="d-peers-box" style="display:none;">
                         </div>
 
                         <!-- Company Description -->
@@ -615,7 +632,7 @@
         <i class="ri-robot-2-line"></i>
     </button>
 
-    <script src="app.js?v=27_stage_guide"></script>
+    <script src="app.js?v=28_pro_tools"></script>
     <script src="ai-chat.js?v=coach_5pillar_v6"></script>
 <style>
 /* Premium About Modal */

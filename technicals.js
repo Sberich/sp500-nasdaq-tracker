@@ -149,6 +149,182 @@
         return { line: result, byIdx: byIdx };
     }
 
+    function calcVolumeProfile(bars, numBins) {
+        const binsCount = numBins || 24;
+        if (!Array.isArray(bars) || bars.length < 10) return null;
+        let minLow = Infinity;
+        let maxHigh = -Infinity;
+        let totalVol = 0;
+        for (let i = 0; i < bars.length; i++) {
+            const b = bars[i];
+            if (b.low < minLow) minLow = b.low;
+            if (b.high > maxHigh) maxHigh = b.high;
+            totalVol += Number(b.volume) || 0;
+        }
+        if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh) || maxHigh <= minLow || totalVol <= 0) {
+            return null;
+        }
+        const step = (maxHigh - minLow) / binsCount;
+        const bins = new Array(binsCount).fill(0);
+        for (let i = 0; i < bars.length; i++) {
+            const b = bars[i];
+            const v = Number(b.volume) || 0;
+            if (v <= 0) continue;
+            const tp = (b.high + b.low + b.close) / 3;
+            const idx = Math.min(binsCount - 1, Math.max(0, Math.floor((tp - minLow) / step)));
+            bins[idx] += v;
+        }
+        let pocIdx = 0;
+        for (let j = 1; j < binsCount; j++) {
+            if (bins[j] > bins[pocIdx]) pocIdx = j;
+        }
+        const poc = +(minLow + (pocIdx + 0.5) * step).toFixed(2);
+        // Expand Value Area around POC until covering >= 70% of total volume
+        let vaVol = bins[pocIdx];
+        let loIdx = pocIdx;
+        let hiIdx = pocIdx;
+        while (vaVol / totalVol < 0.7 && (loIdx > 0 || hiIdx < binsCount - 1)) {
+            const leftV = loIdx > 0 ? bins[loIdx - 1] : -1;
+            const rightV = hiIdx < binsCount - 1 ? bins[hiIdx + 1] : -1;
+            if (rightV >= leftV) {
+                hiIdx++;
+                vaVol += Math.max(0, rightV);
+            } else {
+                loIdx--;
+                vaVol += Math.max(0, leftV);
+            }
+        }
+        const val = +(minLow + loIdx * step).toFixed(2);
+        const vah = +(minLow + (hiIdx + 1) * step).toFixed(2);
+        const lastClose = bars[bars.length - 1].close;
+        const pctFromPoc = +(((lastClose - poc) / poc) * 100).toFixed(2);
+        return { poc: poc, val: val, vah: vah, pctFromPoc: pctFromPoc };
+    }
+
+    function calcFibLevels(bars) {
+        if (!Array.isArray(bars) || bars.length < 15) return null;
+        const slice = bars.slice(-Math.min(bars.length, 90));
+        let hi = -Infinity;
+        let lo = Infinity;
+        let hiIdx = 0;
+        let loIdx = 0;
+        for (let i = 0; i < slice.length; i++) {
+            if (slice[i].high > hi) { hi = slice[i].high; hiIdx = i; }
+            if (slice[i].low < lo) { lo = slice[i].low; loIdx = i; }
+        }
+        const range = hi - lo;
+        if (!Number.isFinite(range) || range <= 0) return null;
+        const isUp = loIdx <= hiIdx;
+        const ratios = [0.236, 0.382, 0.5, 0.618, 0.786, 1.272, 1.618];
+        const levels = ratios.map(function (r) {
+            let price;
+            if (isUp) {
+                price = r <= 1 ? (hi - r * range) : (lo + r * range);
+            } else {
+                price = r <= 1 ? (lo + r * range) : (hi - r * range);
+            }
+            return {
+                ratio: r,
+                label: 'Fib ' + (r * 100).toFixed(1).replace(/\.0$/, '') + '%',
+                price: +price.toFixed(2),
+                isExt: r > 1
+            };
+        }).filter(function (l) { return l.price > 0; });
+
+        const lastClose = bars[bars.length - 1].close;
+        const posPct = +(((lastClose - lo) / range) * 100).toFixed(1);
+        return {
+            high: +hi.toFixed(2),
+            low: +lo.toFixed(2),
+            isUp: isUp,
+            posPct: posPct,
+            levels: levels
+        };
+    }
+
+    function calcAVWAPSeries(bars, anchorIdx) {
+        if (!Array.isArray(bars) || !bars.length) return [];
+        const start = Math.max(0, Math.min(bars.length - 1, Number(anchorIdx) || 0));
+        let cumPV = 0;
+        let cumV = 0;
+        const out = [];
+        for (let i = start; i < bars.length; i++) {
+            const b = bars[i];
+            const tp = (b.high + b.low + b.close) / 3;
+            const vol = Number(b.volume) > 0 ? Number(b.volume) : 0;
+            if (vol > 0) {
+                cumPV += tp * vol;
+                cumV += vol;
+            }
+            const val = cumV > 0 ? cumPV / cumV : tp;
+            out.push({ time: b.time, value: +val.toFixed(2) });
+        }
+        return out;
+    }
+
+    function calcMACDSeries(bars, fastP, slowP, sigP) {
+        const fast = fastP || 12;
+        const slow = slowP || 26;
+        const sig = sigP || 9;
+        if (!Array.isArray(bars) || bars.length < slow + sig) return null;
+
+        const emaFast = calcEMASeries(bars, fast).byIdx;
+        const emaSlow = calcEMASeries(bars, slow).byIdx;
+        const macdRaw = new Array(bars.length).fill(null);
+        const macdBars = [];
+        for (let i = 0; i < bars.length; i++) {
+            if (emaFast[i] != null && emaSlow[i] != null) {
+                const m = emaFast[i] - emaSlow[i];
+                macdRaw[i] = m;
+                macdBars.push({ idx: i, time: bars[i].time, close: m });
+            }
+        }
+        if (macdBars.length < sig + 2) return null;
+
+        const k = 2 / (sig + 1);
+        let sEma = 0;
+        for (let i = 0; i < sig; i++) sEma += macdBars[i].close;
+        sEma /= sig;
+        const sigByIdx = new Array(bars.length).fill(null);
+        sigByIdx[macdBars[sig - 1].idx] = sEma;
+        for (let i = sig; i < macdBars.length; i++) {
+            sEma = macdBars[i].close * k + sEma * (1 - k);
+            sigByIdx[macdBars[i].idx] = sEma;
+        }
+
+        const evalIdx = bars.length >= slow + sig + 2 ? bars.length - 2 : bars.length - 1;
+        const prevIdx = Math.max(0, evalIdx - 1);
+        const curM = macdRaw[evalIdx];
+        const curS = sigByIdx[evalIdx];
+        const prevM = macdRaw[prevIdx];
+        const prevS = sigByIdx[prevIdx];
+        if (curM == null || curS == null) return null;
+
+        const hist = curM - curS;
+        const prevHist = (prevM != null && prevS != null) ? (prevM - prevS) : hist;
+        let state = hist >= 0 ? 'bull' : 'bear';
+        let label = hist >= 0 ? 'MACD ขาขึ้น' : 'MACD อ่อนตัว';
+        if (prevHist <= 0 && hist > 0) {
+            state = 'cross_up';
+            label = 'MACD ตัดขึ้น ↗';
+        } else if (prevHist >= 0 && hist < 0) {
+            state = 'cross_down';
+            label = 'MACD ตัดลง ↘';
+        } else if (hist >= 0 && hist > prevHist) {
+            label = 'MACD เร่งขึ้น ↑';
+        } else if (hist < 0 && hist < prevHist) {
+            label = 'MACD กดดัน ↓';
+        }
+
+        return {
+            macd: +curM.toFixed(2),
+            signal: +curS.toFixed(2),
+            hist: +hist.toFixed(2),
+            state: state,
+            label: label
+        };
+    }
+
     function calcRSISeries(bars, period) {
         const p = period || 14;
         const byIdx = new Array(bars ? bars.length : 0).fill(null);
@@ -249,6 +425,9 @@
             recentSignals: [],
             weinstein: null,
             ma30wLine: [],
+            volumeProfile: null,
+            fib: null,
+            macd: null,
             backtest: { count: 0, winCount: 0, winRatePct: 0, avg10dPct: 0 }
         };
         if (!Array.isArray(bars) || bars.length < 30) return empty;
@@ -409,6 +588,9 @@
         }
 
         const weinstein = detectWeinsteinStage(bars, range);
+        const volumeProfile = calcVolumeProfile(bars, 24);
+        const fib = calcFibLevels(bars);
+        const macd = calcMACDSeries(bars, 12, 26, 9);
 
         return {
             ema20: ema20,
@@ -420,6 +602,9 @@
             recentSignals: recentSignals.slice(-6).reverse(),
             weinstein: weinstein,
             ma30wLine: weinstein && Array.isArray(weinstein.maLine) ? weinstein.maLine : [],
+            volumeProfile: volumeProfile,
+            fib: fib,
+            macd: macd,
             backtest: {
                 count: evalCount,
                 winCount: winCount,
@@ -467,6 +652,10 @@
         calcEMASeries: calcEMASeries,
         calcRSISeries: calcRSISeries,
         calcATRSeries: calcATRSeries,
+        calcVolumeProfile: calcVolumeProfile,
+        calcFibLevels: calcFibLevels,
+        calcAVWAPSeries: calcAVWAPSeries,
+        calcMACDSeries: calcMACDSeries,
         detectWeinsteinStage: detectWeinsteinStage,
         analyzeTechnicalSignals: analyzeTechnicalSignals
     };

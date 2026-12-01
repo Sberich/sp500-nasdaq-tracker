@@ -33,8 +33,13 @@ let priceChart = null;
 let latestChartArgs = null;
 let currentLevelsData = null;
 window.currentLevelsData = null;
+let currentSummaryData = null;
 let currentChartMode = 'alphazone';
 let currentChartStyle = safeGet('AZ_CHART_STYLE', 'candle') === 'line' ? 'line' : 'candle';
+let showPocOverlay = false;
+let showFibOverlay = false;
+let isAvwapMode = false;
+let avwapAnchorTimeByKey = {};
 let isTradingViewScriptLoaded = false;
 let currentTradingViewSymbol = '';
 let currentScreener = null;
@@ -783,6 +788,12 @@ function openDetail(symbol) {
     
     currentLevelsData = null;
     window.currentLevelsData = null;
+    currentSummaryData = null;
+    const earnBoxReset = document.getElementById('d-earnings-box');
+    if (earnBoxReset) { earnBoxReset.style.display = 'none'; earnBoxReset.innerHTML = ''; }
+    const descBoxReset = document.getElementById('d-company-desc');
+    if (descBoxReset) { descBoxReset.style.display = 'none'; descBoxReset.innerHTML = ''; }
+    renderPeerComparison(symbol);
     latestChartArgs = null;
     if (typeof togglePinMode === 'function') togglePinMode(false);
     if (typeof toggleManualPinBar === 'function') toggleManualPinBar(false);
@@ -931,8 +942,176 @@ function createLevelRow(type, label, lvl, price) {
     </div>`;
 }
 
+function formatCompactCap(cap) {
+    const n = Number(cap);
+    if (!Number.isFinite(n) || n <= 0) return '-';
+    if (n >= 1e12) return '$' + (n / 1e12).toFixed(2) + 'T';
+    if (n >= 1e9) return '$' + (n / 1e9).toFixed(1) + 'B';
+    if (n >= 1e6) return '$' + (n / 1e6).toFixed(0) + 'M';
+    return '$' + n.toFixed(0);
+}
+
+function renderPeerComparison(symbol) {
+    const box = document.getElementById('d-peers-box');
+    if (!box) return;
+    if (!Array.isArray(allStocks) || allStocks.length === 0) {
+        box.style.display = 'none';
+        return;
+    }
+    const stock = allStocks.find(s => s.symbol === symbol);
+    if (!stock || !stock.sector) {
+        box.style.display = 'none';
+        return;
+    }
+    const candidates = allStocks.filter(s => s.symbol !== symbol && s.sector === stock.sector);
+    if (candidates.length === 0) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+    const baseCap = Number(stock.marketCap);
+    const ranked = [...candidates].sort((a, b) => {
+        const capA = Number(a.marketCap);
+        const capB = Number(b.marketCap);
+        if (baseCap > 0 && capA > 0 && capB > 0) {
+            return Math.abs(Math.log(capA / baseCap)) - Math.abs(Math.log(capB / baseCap));
+        }
+        if (capA > 0 && !(capB > 0)) return -1;
+        if (capB > 0 && !(capA > 0)) return 1;
+        const idxMatchA = a.index === stock.index ? 0 : 1;
+        const idxMatchB = b.index === stock.index ? 0 : 1;
+        if (idxMatchA !== idxMatchB) return idxMatchA - idxMatchB;
+        return Math.abs((Number(a.price) || 0) - (Number(stock.price) || 0)) - Math.abs((Number(b.price) || 0) - (Number(stock.price) || 0));
+    }).slice(0, 5);
+
+    const cardsHtml = ranked.map(p => {
+        const safeSym = escapeHtml(p.symbol);
+        const priceTxt = Number.isFinite(Number(p.price)) ? '$' + Number(p.price).toFixed(2) : '—';
+        const pctS1 = (p.price && p.s1) ? (((p.s1 - p.price) / p.price) * 100) : null;
+        const s1Txt = pctS1 != null ? `S1 ${pctS1 > 0 ? '+' : ''}${pctS1.toFixed(1)}%` : 'S1 —';
+        const rsiTxt = Number.isFinite(Number(p.rsi)) ? `RSI ${Number(p.rsi).toFixed(0)}` : 'RSI —';
+        const capTxt = p.marketCap ? formatCompactCap(p.marketCap) : (p.index || '');
+        const chgVal = Number(p.regChangePct);
+        const chgCls = Number.isFinite(chgVal) ? (chgVal >= 0 ? 'up' : 'down') : '';
+        const chgTxt = Number.isFinite(chgVal) ? `${chgVal > 0 ? '+' : ''}${chgVal.toFixed(2)}%` : capTxt;
+        return `<button type="button" class="peer-card" onclick="openDetail('${safeSym}')" title="คลิกเพื่อเปิดวิเคราะห์ ${safeSym}">
+            <div class="peer-top">
+                <span class="peer-sym">${safeSym}</span>
+                <span class="peer-price mono">${priceTxt}</span>
+            </div>
+            <div class="peer-name">${escapeHtml(p.name || p.sector)}</div>
+            <div class="peer-meta mono">
+                <span>${s1Txt} · ${rsiTxt}</span>
+                <span class="${chgCls}">${escapeHtml(chgTxt)}</span>
+            </div>
+        </button>`;
+    }).join('');
+
+    box.innerHTML = `<div class="pro-card-header">
+        <h3><i class="ri-scales-3-line"></i> หุ้นกลุ่มเดียวกันขนาดใกล้เคียง (${escapeHtml(stock.sector)})</h3>
+        <span style="font-size:11px; color:var(--text-muted);">คลิกเพื่อสลับดูเทียบแนวรับ-RSI</span>
+    </div>
+    <div class="peers-grid">${cardsHtml}</div>`;
+    box.style.display = 'block';
+}
+
+function renderEarningsBox(earnings) {
+    const box = document.getElementById('d-earnings-box');
+    if (!box) return;
+    if (!earnings || (!earnings.nextDateFmt && (!Array.isArray(earnings.history) || earnings.history.length === 0))) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    let countdownHtml = '';
+    if (earnings.nextDateFmt) {
+        let daysTxt = '';
+        let soonCls = '';
+        if (earnings.nextDateTs) {
+            const daysLeft = Math.ceil((earnings.nextDateTs * 1000 - Date.now()) / 86400000);
+            if (daysLeft >= 0) {
+                daysTxt = daysLeft === 0 ? ' (วันนี้)' : ` (อีก ${daysLeft} วัน)`;
+                if (daysLeft <= 14) soonCls = ' soon';
+            }
+        }
+        const estTag = earnings.isEstimate ? ' ~คาดการณ์' : '';
+        countdownHtml = `<span class="earn-countdown${soonCls} mono"><i class="ri-calendar-event-line"></i> งบถัดไป: ${escapeHtml(earnings.nextDateFmt)}${escapeHtml(daysTxt)}${escapeHtml(estTag)}</span>`;
+    }
+
+    const hist = Array.isArray(earnings.history) ? [...earnings.history].reverse() : [];
+    let summaryTxt = '';
+    let cardsHtml = '';
+    if (hist.length > 0) {
+        const beatCount = hist.filter(h => (h.surprisePct != null ? h.surprisePct > 0 : (h.epsActual != null && h.epsEstimate != null && h.epsActual >= h.epsEstimate))).length;
+        summaryTxt = `<div class="earn-beat-summary">ผลประกอบการย้อนหลัง ${hist.length} ไตรมาส: <strong style="color:${beatCount >= Math.ceil(hist.length / 2) ? 'var(--green)' : 'var(--red)'};">ชนะคาดการณ์ (Beat) ${beatCount}/${hist.length} ครั้ง</strong> · มีหมุด <strong style="color:#f59e0b;">E</strong> บนกราฟ (1D/1W)</div>`;
+        cardsHtml = `<div class="earn-hist-grid">${hist.map(h => {
+            const surp = h.surprisePct;
+            const isBeat = surp != null ? surp >= 0 : (h.epsActual != null && h.epsEstimate != null ? h.epsActual >= h.epsEstimate : null);
+            const badgeCls = isBeat == null ? '' : (isBeat ? 'beat' : 'miss');
+            const badgeTxt = surp != null ? `${surp > 0 ? '+' : ''}${surp.toFixed(1)}%` : (isBeat == null ? '—' : (isBeat ? 'Beat' : 'Miss'));
+            const actTxt = h.epsActual != null ? `$${h.epsActual.toFixed(2)}` : '—';
+            const estTxt = h.epsEstimate != null ? `$${h.epsEstimate.toFixed(2)}` : '—';
+            const qShort = (h.quarter || '').slice(0, 7) || h.period || 'Q';
+            return `<div class="earn-q-card">
+                <div class="earn-q-top">
+                    <span class="mono">${escapeHtml(qShort)}</span>
+                    <span class="earn-q-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+                </div>
+                <div class="earn-q-eps mono">EPS ${escapeHtml(actTxt)}</div>
+                <div class="earn-q-est mono">คาด ${escapeHtml(estTxt)}</div>
+            </div>`;
+        }).join('')}</div>`;
+    }
+
+    box.innerHTML = `<div class="pro-card-header">
+        <h3><i class="ri-bar-chart-grouped-line"></i> ปฏิทินงบ &amp; ประวัติ EPS</h3>
+        ${countdownHtml}
+    </div>
+    ${summaryTxt}
+    ${cardsHtml}`;
+    box.style.display = 'block';
+}
+
+function getMergedChartMarkers(baseMarkers, bars) {
+    const merged = Array.isArray(baseMarkers) ? [...baseMarkers] : [];
+    const earnHist = currentSummaryData && currentSummaryData.earnings && Array.isArray(currentSummaryData.earnings.history)
+        ? currentSummaryData.earnings.history
+        : [];
+    if ((currentRange === '1D' || currentRange === '1W') && Array.isArray(bars) && bars.length > 0 && earnHist.length > 0) {
+        const maxGapSec = currentRange === '1W' ? 14 * 86400 : 8 * 86400;
+        const usedTimes = new Set();
+        earnHist.forEach(h => {
+            const targetTs = Number(h && h.ts);
+            if (!Number.isFinite(targetTs) || targetTs <= 0) return;
+            let bestBar = null;
+            let bestDiff = Infinity;
+            for (let i = 0; i < bars.length; i++) {
+                const d = Math.abs(bars[i].time - targetTs);
+                if (d < bestDiff) {
+                    bestDiff = d;
+                    bestBar = bars[i];
+                }
+            }
+            if (!bestBar || bestDiff > maxGapSec || usedTimes.has(bestBar.time)) return;
+            usedTimes.add(bestBar.time);
+            const isBeat = h.surprisePct != null ? h.surprisePct >= 0 : (h.epsActual != null && h.epsEstimate != null ? h.epsActual >= h.epsEstimate : null);
+            const mColor = isBeat == null ? '#f59e0b' : (isBeat ? '#10b981' : '#ef4444');
+            merged.push({
+                time: bestBar.time,
+                position: 'aboveBar',
+                color: mColor,
+                shape: 'circle',
+                text: 'E'
+            });
+        });
+    }
+    return merged.sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
+}
+
 function renderSummary(summary) {
     if (!summary) return;
+    currentSummaryData = summary;
     
     // Combined Hero Fundamentals
     const heroFundBox = document.getElementById('d-hero-fundamentals');
@@ -990,6 +1169,13 @@ function renderSummary(summary) {
         descBox.style.display = 'block';
     } else if (descBox) {
         descBox.style.display = 'none';
+    }
+
+    // Earnings Calendar & History + Chart Markers
+    renderEarningsBox(summary.earnings || null);
+    if (priceChart && priceChart.markersPlugin && Array.isArray(priceChart.bars)) {
+        const baseM = (priceChart.analysis && Array.isArray(priceChart.analysis.markers)) ? priceChart.analysis.markers : [];
+        try { priceChart.markersPlugin.setMarkers(getMergedChartMarkers(baseM, priceChart.bars)); } catch (e) {}
     }
 }
 
@@ -1072,7 +1258,9 @@ async function loadChartData() {
                         }
                     }
                     
-                    if (data.summary.fundamentals) {
+                    if (data.summary.earnings && !currentSummaryData) {
+                        currentSummaryData = data.summary;
+                        renderEarningsBox(data.summary.earnings);
                     }
                 }
             }
@@ -1151,6 +1339,22 @@ function renderChartSignalsStrip(analysis) {
         const bt = analysis.backtest;
         const sign = bt.avg10dPct >= 0 ? '+' : '';
         parts.push(`<span class="sig-pill sig-backtest">📊 Backtest ขาขึ้น 10 แท่ง: ชนะ ${bt.winCount}/${bt.count} (${bt.winRatePct.toFixed(0)}%, เฉลี่ย ${sign}${bt.avg10dPct.toFixed(1)}%)</span>`);
+    }
+
+    if (analysis.macd) {
+        const m = analysis.macd;
+        const mCls = (m.state === 'cross_up' || m.state === 'bull') ? 'sig-bull' : 'sig-bear';
+        parts.push(`<span class="sig-pill ${mCls}" title="MACD(12,26,9): ${m.macd} | Signal: ${m.signal} | Hist: ${m.hist}">${escapeHtml(m.label)}</span>`);
+    }
+
+    if (analysis.volumeProfile && analysis.volumeProfile.poc) {
+        const vp = analysis.volumeProfile;
+        const pSign = vp.pctFromPoc >= 0 ? '+' : '';
+        parts.push(`<span class="sig-pill sig-poc" title="Volume Profile — POC (ปริมาณซื้อขายหนาแน่นสุด): $${vp.poc} | Value Area (70% Vol): $${vp.val}–$${vp.vah}">POC $${vp.poc.toFixed(2)} (${pSign}${vp.pctFromPoc}%)</span>`);
+    }
+
+    if (analysis.fib && analysis.fib.levels && analysis.fib.levels.length > 0) {
+        parts.push(`<span class="sig-pill sig-neutral" title="ตำแหน่งราคาเทียบกรอบ Swing 90 แท่ง ($${analysis.fib.low}–$${analysis.fib.high}): ${analysis.fib.posPct}%">Fib: ${analysis.fib.posPct}%</span>`);
     }
 
     strip.innerHTML = parts.join('');
@@ -1382,7 +1586,7 @@ function renderChart(points, emaData, livePrice) {
 
     const markersPlugin = LightweightCharts.createSeriesMarkers(
         candleSeries,
-        analysis && Array.isArray(analysis.markers) ? analysis.markers : []
+        getMergedChartMarkers(analysis && Array.isArray(analysis.markers) ? analysis.markers : [], bars)
     );
 
     const barsByTime = new Map();
@@ -1400,13 +1604,26 @@ function renderChart(points, emaData, livePrice) {
     };
     container.addEventListener('dblclick', dblClickFn);
 
-    // Click when Pin Mode is active
+    // Click when Pin Mode or AVWAP anchor selection Mode is active
     chart.subscribeClick((param) => {
-        if (!isPinMode || !param || !param.point) return;
-        const clickedPrice = candleSeries.coordinateToPrice(param.point.y);
-        if (clickedPrice != null && Number.isFinite(clickedPrice) && clickedPrice > 0) {
-            addCustomWatchLineByPrice(clickedPrice);
-            togglePinMode(false);
+        if (!param || !param.point) return;
+        if (isPinMode) {
+            const clickedPrice = candleSeries.coordinateToPrice(param.point.y);
+            if (clickedPrice != null && Number.isFinite(clickedPrice) && clickedPrice > 0) {
+                addCustomWatchLineByPrice(clickedPrice);
+                togglePinMode(false);
+            }
+            return;
+        }
+        if (isAvwapMode && param.time != null && priceChart && Array.isArray(priceChart.bars)) {
+            const tVal = Number(param.time);
+            const idx = priceChart.bars.findIndex(b => b.time === tVal);
+            if (idx >= 0) {
+                avwapAnchorTimeByKey[currentSymbol + '_' + currentRange] = tVal;
+                applyAvwapLine();
+                const barLbl = priceChart.bars[idx].label || '';
+                showChartFloatHud(`<span style="color:#f472b6;">📍 AVWAP เริ่มจาก ${escapeHtml(barLbl)}</span>`);
+            }
         }
     });
 
@@ -1487,7 +1704,10 @@ function renderChart(points, emaData, livePrice) {
         markersPlugin: markersPlugin,
         bars: bars,
         barsByTime: barsByTime,
+        analysis: analysis,
         priceLines: [],
+        overlayLines: [],
+        avwapSeries: null,
         previewLine: null,
         resize: function () {
             const w = container.clientWidth;
@@ -1513,6 +1733,8 @@ function renderChart(points, emaData, livePrice) {
 
     renderChartSignalsStrip(analysis);
     addChartAnnotations();
+    applyChartOverlays();
+    applyAvwapLine();
 }
 
 function addChartAnnotations() {
@@ -1603,7 +1825,8 @@ function addChartAnnotations() {
             const supPrices = supports.map(s => Number(s.price)).filter(n => Number.isFinite(n) && n > 0);
             const resPrices = resists.map(r => Number(r.price)).filter(n => Number.isFinite(n) && n > 0);
             const updatedAnalysis = window.AlphaZoneTechnicals.analyzeTechnicalSignals(priceChart.bars, supPrices, resPrices, currentRange);
-            priceChart.markersPlugin.setMarkers(updatedAnalysis.markers || []);
+            priceChart.analysis = updatedAnalysis;
+            priceChart.markersPlugin.setMarkers(getMergedChartMarkers(updatedAnalysis.markers || [], priceChart.bars));
             renderChartSignalsStrip(updatedAnalysis);
         }
     }
@@ -1972,21 +2195,158 @@ function hideChartFloatHud() {
         hud.classList.add('is-visible');
         return;
     }
+    if (isAvwapMode) {
+        hud.innerHTML = '<span style="color:#f472b6;">📍 คลิกแท่งเทียนเพื่อเลือกจุดเริ่ม AVWAP</span>';
+        hud.classList.add('is-visible');
+        return;
+    }
     hud.classList.remove('is-visible');
 }
 
 window.togglePinMode = function(forceState) {
     isPinMode = typeof forceState === 'boolean' ? forceState : !isPinMode;
+    if (isPinMode && isAvwapMode) isAvwapMode = false;
     if (!isPinMode) resetPinPreviewLine();
     const btn = document.getElementById('btn-pin-mode');
+    const avBtn = document.getElementById('btn-toggle-avwap');
     const container = document.querySelector('.canvas-container');
     if (btn) btn.classList.toggle('active', isPinMode);
-    if (container) container.classList.toggle('pin-mode-active', isPinMode);
+    if (avBtn) avBtn.classList.toggle('active', isAvwapMode);
+    if (container) container.classList.toggle('pin-mode-active', isPinMode || isAvwapMode);
     if (isPinMode) {
         showChartFloatHud('<span style="color:#c4b5fd;">📌 แตะกราฟเพื่อปักหมุด</span>');
     } else {
         hideChartFloatHud();
     }
+};
+
+function applyChartOverlays() {
+    if (!priceChart || !priceChart.candleSeries) return;
+    const cs = priceChart.candleSeries;
+    if (Array.isArray(priceChart.overlayLines)) {
+        priceChart.overlayLines.forEach(line => {
+            try { cs.removePriceLine(line); } catch (e) {}
+        });
+    }
+    priceChart.overlayLines = [];
+
+    const analysis = priceChart.analysis;
+    if (!analysis) return;
+
+    if (showPocOverlay && analysis.volumeProfile) {
+        const vp = analysis.volumeProfile;
+        priceChart.overlayLines.push(cs.createPriceLine({
+            price: vp.poc,
+            color: '#f59e0b',
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: 'POC'
+        }));
+        priceChart.overlayLines.push(cs.createPriceLine({
+            price: vp.vah,
+            color: 'rgba(245, 158, 11, 0.55)',
+            lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: 'VAH'
+        }));
+        priceChart.overlayLines.push(cs.createPriceLine({
+            price: vp.val,
+            color: 'rgba(245, 158, 11, 0.55)',
+            lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: 'VAL'
+        }));
+    }
+
+    if (showFibOverlay && analysis.fib && Array.isArray(analysis.fib.levels)) {
+        analysis.fib.levels.forEach(lvl => {
+            if (![0.382, 0.5, 0.618, 1.272, 1.618].includes(lvl.ratio)) return;
+            priceChart.overlayLines.push(cs.createPriceLine({
+                price: lvl.price,
+                color: lvl.isExt ? 'rgba(99, 102, 241, 0.8)' : 'rgba(234, 179, 8, 0.72)',
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dotted,
+                axisLabelVisible: true,
+                title: lvl.label
+            }));
+        });
+    }
+}
+
+function applyAvwapLine() {
+    if (!priceChart || !priceChart.chart) return;
+    if (priceChart.avwapSeries) {
+        try { priceChart.chart.removeSeries(priceChart.avwapSeries); } catch (e) {}
+        priceChart.avwapSeries = null;
+    }
+    const key = currentSymbol + '_' + currentRange;
+    const anchorTime = avwapAnchorTimeByKey[key];
+    if (!isAvwapMode && !anchorTime) return;
+    if (!window.AlphaZoneTechnicals || !Array.isArray(priceChart.bars) || !priceChart.bars.length) return;
+
+    let anchorIdx = anchorTime ? priceChart.bars.findIndex(b => b.time === anchorTime) : -1;
+    if (anchorIdx < 0 && isAvwapMode) {
+        // Auto-pick lowest bar in recent 90 bars so AVWAP displays immediately on click
+        const lookbackStart = Math.max(0, priceChart.bars.length - 90);
+        let minLow = Infinity;
+        anchorIdx = lookbackStart;
+        for (let i = lookbackStart; i < priceChart.bars.length; i++) {
+            if (priceChart.bars[i].low < minLow) {
+                minLow = priceChart.bars[i].low;
+                anchorIdx = i;
+            }
+        }
+        avwapAnchorTimeByKey[key] = priceChart.bars[anchorIdx].time;
+    }
+    if (anchorIdx < 0) return;
+
+    const lineData = window.AlphaZoneTechnicals.calcAVWAPSeries(priceChart.bars, anchorIdx);
+    if (!lineData.length) return;
+    const avSeries = priceChart.chart.addSeries(LightweightCharts.LineSeries, {
+        color: '#ec4899',
+        lineWidth: 2,
+        priceLineVisible: true,
+        lastValueVisible: true,
+        title: 'AVWAP'
+    });
+    avSeries.setData(lineData);
+    priceChart.avwapSeries = avSeries;
+}
+
+window.toggleChartOverlay = function(kind) {
+    if (kind === 'poc') {
+        showPocOverlay = !showPocOverlay;
+        const btn = document.getElementById('btn-toggle-poc');
+        if (btn) btn.classList.toggle('active', showPocOverlay);
+    } else if (kind === 'fib') {
+        showFibOverlay = !showFibOverlay;
+        const btn = document.getElementById('btn-toggle-fib');
+        if (btn) btn.classList.toggle('active', showFibOverlay);
+    }
+    applyChartOverlays();
+};
+
+window.toggleAvwapMode = function(forceState) {
+    isAvwapMode = typeof forceState === 'boolean' ? forceState : !isAvwapMode;
+    if (isAvwapMode && isPinMode) {
+        isPinMode = false;
+        resetPinPreviewLine();
+        const pinBtn = document.getElementById('btn-pin-mode');
+        if (pinBtn) pinBtn.classList.remove('active');
+    }
+    const key = currentSymbol + '_' + currentRange;
+    if (!isAvwapMode) {
+        delete avwapAnchorTimeByKey[key];
+    }
+    const avBtn = document.getElementById('btn-toggle-avwap');
+    const container = document.querySelector('.canvas-container');
+    if (avBtn) avBtn.classList.toggle('active', isAvwapMode);
+    if (container) container.classList.toggle('pin-mode-active', isPinMode || isAvwapMode);
+    applyAvwapLine();
+    hideChartFloatHud();
 };
 
 window.toggleManualPinBar = function(forceOpen) {
