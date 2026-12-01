@@ -851,13 +851,20 @@ function renderLiveLevels(data) {
         strong_down: ['strong-down', 'ri-arrow-right-down-line', 'Downtrend แข็งแกร่ง (ใต้ EMA200 D+W)']
     };
     const [tCls, tIcon, tLabel] = trendMap[data.trend] || ['sideways', 'ri-subtract-line', '—'];
-    document.getElementById('trend-badge-wrap').innerHTML = `<span class="trend-badge ${tCls}"><i class="${tIcon}"></i> ${tLabel}</span>`;
+    const wStage = data.weinstein && data.weinstein.stage ? data.weinstein : null;
+    const stagePillHtml = wStage
+        ? ` <span class="stage-badge stage-${wStage.stage}" title="${escapeHtml(wStage.advice || '')} (MA30W $${wStage.ma30w} | ความชัน 4W: ${wStage.slopePct4w >= 0 ? '+' : ''}${wStage.slopePct4w}%)">${escapeHtml(wStage.label)}</span>`
+        : '';
+    document.getElementById('trend-badge-wrap').innerHTML = `<span class="trend-badge ${tCls}"><i class="${tIcon}"></i> ${tLabel}</span>${stagePillHtml}`;
     
     // EMA Bar
     if (ema) {
         let html = '';
         if (ema.daily) html += `<span class="ema-chip ${ema.position === 'above' ? 'above' : 'below'}">EMA200D $${ema.daily} (${ema.pctD}%)</span>`;
         if (ema.weekly) html += `<span class="ema-chip ${parseFloat(ema.pctW) > 0 ? 'above' : 'below'}">EMA200W $${ema.weekly} (${ema.pctW}%)</span>`;
+        if (wStage && wStage.ma30w) {
+            html += `<span class="ema-chip ${wStage.pctFromMa30 >= 0 ? 'above' : 'below'}" title="Weinstein 30-Week SMA • ความชัน 4 สัปดาห์ ${wStage.slopePct4w >= 0 ? '+' : ''}${wStage.slopePct4w}%">MA30W $${wStage.ma30w} (${wStage.pctFromMa30 >= 0 ? '+' : ''}${wStage.pctFromMa30}%)</span>`;
+        }
         document.getElementById('ema-bar').innerHTML = html;
     } else {
         document.getElementById('ema-bar').innerHTML = '<span class="ema-chip na">ไม่มีข้อมูล EMA</span>';
@@ -1111,13 +1118,19 @@ function setChartErrorState(msg) {
 function renderChartSignalsStrip(analysis) {
     const strip = document.getElementById('chart-signals-strip');
     if (!strip) return;
-    if (!analysis || (!analysis.recentSignals?.length && !(analysis.backtest && analysis.backtest.count > 0))) {
+    const wInfo = (analysis && analysis.weinstein) || (currentLevelsData && currentLevelsData.symbol === currentSymbol && currentLevelsData.weinstein) || null;
+    if (!analysis || (!wInfo && !analysis.recentSignals?.length && !(analysis.backtest && analysis.backtest.count > 0))) {
         strip.innerHTML = '';
         strip.classList.add('hidden');
         return;
     }
 
     const parts = [];
+    if (wInfo && wInfo.stage) {
+        const sNum = wInfo.stage;
+        const maNote = wInfo.maVal ? ` (${wInfo.maLabel} $${wInfo.maVal})` : (wInfo.ma30w ? ` (MA30W $${wInfo.ma30w})` : '');
+        parts.push(`<span class="sig-pill stage-${sNum}" title="${escapeHtml(wInfo.advice || '')}">${escapeHtml(wInfo.label)}${escapeHtml(maNote)}</span>`);
+    }
     const latestSig = analysis.recentSignals && analysis.recentSignals.length > 0 ? analysis.recentSignals[0] : null;
     if (latestSig) {
         const isBull = latestSig.type === 'bull';
@@ -1200,7 +1213,7 @@ function renderChart(points, emaData, livePrice) {
     const resists = (currentLevelsData && currentLevelsData.symbol === currentSymbol && Array.isArray(currentLevelsData.resists))
         ? currentLevelsData.resists.map(r => Number(r.price)).filter(n => Number.isFinite(n) && n > 0)
         : [];
-    const analysis = tech ? tech.analyzeTechnicalSignals(bars, supports, resists) : null;
+    const analysis = tech ? tech.analyzeTechnicalSignals(bars, supports, resists, currentRange) : null;
 
     // Show ATR(14) badge if computed
     const atrBadge = document.getElementById('chart-atr-badge');
@@ -1346,6 +1359,23 @@ function renderChart(points, emaData, livePrice) {
                 emaSeriesList.push({ label: `EMA${ema.period}`, series: lSeries });
             }
         });
+    }
+
+    // On 1W chart, overlay Weinstein 30-Week SMA cleanly in cyan
+    if (currentRange === '1W' && analysis && Array.isArray(analysis.ma30wLine) && analysis.ma30wLine.length > 0) {
+        const ma30Series = chart.addSeries(LightweightCharts.LineSeries, {
+            color: '#06b6d4',
+            lineWidth: 1.5,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            priceLineVisible: false,
+            lastValueVisible: false
+        });
+        ma30Series.setData(analysis.ma30wLine);
+        emaSeriesList.push({ label: 'MA30W', series: ma30Series });
+        const emaLblEl = document.getElementById('ema-label');
+        if (emaLblEl && !emaLblEl.textContent.includes('MA30W')) {
+            emaLblEl.textContent = (emaLblEl.textContent || 'EMA200') + ', MA30W';
+        }
     }
 
     const markersPlugin = LightweightCharts.createSeriesMarkers(
@@ -1570,7 +1600,7 @@ function addChartAnnotations() {
         if (window.AlphaZoneTechnicals && Array.isArray(priceChart.bars) && priceChart.bars.length > 0 && priceChart.markersPlugin) {
             const supPrices = supports.map(s => Number(s.price)).filter(n => Number.isFinite(n) && n > 0);
             const resPrices = resists.map(r => Number(r.price)).filter(n => Number.isFinite(n) && n > 0);
-            const updatedAnalysis = window.AlphaZoneTechnicals.analyzeTechnicalSignals(priceChart.bars, supPrices, resPrices);
+            const updatedAnalysis = window.AlphaZoneTechnicals.analyzeTechnicalSignals(priceChart.bars, supPrices, resPrices, currentRange);
             priceChart.markersPlugin.setMarkers(updatedAnalysis.markers || []);
             renderChartSignalsStrip(updatedAnalysis);
         }
@@ -2478,6 +2508,19 @@ function syncCompactTelemetry() {
         } else {
             ctTrend.textContent = 'กำลังโหลด...';
             ctTrend.className = 'ct-chip';
+        }
+    }
+
+    const ctStage = document.getElementById('ct-stage');
+    if (ctStage) {
+        const w = currentLevelsData && currentLevelsData.weinstein;
+        if (w && w.stage) {
+            ctStage.style.display = 'inline-flex';
+            ctStage.textContent = w.label;
+            ctStage.title = w.advice || '';
+            ctStage.className = 'ct-chip stage-' + w.stage;
+        } else {
+            ctStage.style.display = 'none';
         }
     }
 

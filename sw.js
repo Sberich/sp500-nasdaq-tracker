@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alphazone-v20';
+const CACHE_NAME = 'alphazone-v22';
 const ASSETS_TO_CACHE = [
   'https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css',
 ];

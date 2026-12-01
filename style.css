@@ -747,6 +747,34 @@ input {
     font-size: 10.5px;
     line-height: 1.35;
 }
+.trend-container { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stage-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: help;
+    white-space: nowrap;
+}
+.ct-chip.stage-1 { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
+.ct-chip.stage-2 { background: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.38); }
+.ct-chip.stage-3 { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.38); }
+.ct-chip.stage-4 { background: rgba(244, 63, 94, 0.16); color: #fb7185; border-color: rgba(244, 63, 94, 0.38); }
+[data-theme="light"] .ct-chip.stage-1 { color: #0284c7; }
+[data-theme="light"] .ct-chip.stage-2 { color: #059669; }
+[data-theme="light"] .ct-chip.stage-3 { color: #d97706; }
+[data-theme="light"] .ct-chip.stage-4 { color: #e11d48; }
+.stage-badge.stage-1, .sig-pill.stage-1 { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+.stage-badge.stage-2, .sig-pill.stage-2 { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.38); }
+.stage-badge.stage-3, .sig-pill.stage-3 { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.38); }
+.stage-badge.stage-4, .sig-pill.stage-4 { background: rgba(244, 63, 94, 0.16); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.38); }
+[data-theme="light"] .stage-badge.stage-1, [data-theme="light"] .sig-pill.stage-1 { color: #0284c7; }
+[data-theme="light"] .stage-badge.stage-2, [data-theme="light"] .sig-pill.stage-2 { color: #059669; }
+[data-theme="light"] .stage-badge.stage-3, [data-theme="light"] .sig-pill.stage-3 { color: #d97706; }
+[data-theme="light"] .stage-badge.stage-4, [data-theme="light"] .sig-pill.stage-4 { color: #e11d48; }
 
 /* Floating Compact Crosshair Pill (top of chart, appears ONLY on hover/scrub) */
 .chart-float-hud {

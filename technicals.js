@@ -41,6 +41,97 @@
         return out;
     }
 
+    function calcSMASeries(bars, period) {
+        if (!Array.isArray(bars) || bars.length < period) return { line: [], byIdx: [] };
+        const result = [];
+        const byIdx = new Array(bars.length).fill(null);
+        let sum = 0;
+        for (let i = 0; i < bars.length; i++) {
+            sum += bars[i].close;
+            if (i >= period) sum -= bars[i - period].close;
+            if (i >= period - 1) {
+                const val = sum / period;
+                byIdx[i] = val;
+                result.push({ time: bars[i].time, value: +val.toFixed(2) });
+            }
+        }
+        return { line: result, byIdx: byIdx };
+    }
+
+    function detectWeinsteinStage(bars, range) {
+        if (!Array.isArray(bars) || bars.length < 36) return null;
+        const isWeekly = range === '1W';
+        const isDaily = range === '1D';
+        if (!isWeekly && !isDaily) return null;
+
+        const period = isWeekly ? 30 : 150;
+        const slopeStep = isWeekly ? 4 : 20; // 4 weeks or ~20 trading days
+        if (bars.length < period + slopeStep * 2) return null;
+
+        const sma = calcSMASeries(bars, period);
+        // Evaluate on latest closed bar (bars.length - 2) or latest bar if short
+        const idx = bars.length >= period + slopeStep + 2 ? bars.length - 2 : bars.length - 1;
+        const maNow = sma.byIdx[idx];
+        const maPrev = sma.byIdx[idx - slopeStep];
+        const maPrev2 = idx >= slopeStep * 2 ? sma.byIdx[idx - slopeStep * 2] : maPrev;
+        if (!maNow || !maPrev) return null;
+
+        const refPrice = bars[bars.length - 1].close;
+        const slopePct = ((maNow - maPrev) / maPrev) * 100;
+        const prevSlopePct = maPrev2 > 0 ? ((maPrev - maPrev2) / maPrev2) * 100 : slopePct;
+        const pctFromMa = ((refPrice - maNow) / maNow) * 100;
+
+        let avgVol10 = 0;
+        const vStart = Math.max(0, idx - 10);
+        for (let k = vStart; k < idx; k++) avgVol10 += bars[k].volume;
+        avgVol10 /= Math.max(1, idx - vStart);
+        const volRatio = avgVol10 > 0 ? +(bars[idx].volume / avgVol10).toFixed(2) : 1;
+
+        let prev10High = 0;
+        for (let k = vStart; k < idx; k++) {
+            if (bars[k].high > prev10High) prev10High = bars[k].high;
+        }
+
+        let stage = 1;
+        let slopeDir = 'flat';
+        if (slopePct > 0.4) slopeDir = 'up';
+        else if (slopePct < -0.4) slopeDir = 'down';
+
+        const maLabel = isWeekly ? 'MA30W' : 'MA150D';
+        let label = 'Stage 1 · สร้างฐาน';
+        let advice = 'ราคาเริ่มแกว่งออกข้างใกล้ ' + maLabel + ' รอดูการทะลุกรอบพร้อมวอลุ่ม';
+
+        if (refPrice > maNow && slopePct > 0.4) {
+            stage = 2;
+            const isBreakout = prev10High > 0 && refPrice >= prev10High * 0.99 && volRatio >= 1.2;
+            label = isBreakout ? 'Stage 2 · เบรกขาขึ้น ↗' : 'Stage 2 · ขาขึ้นหลัก ↗';
+            advice = isBreakout
+                ? 'ทะลุกรอบเหนือเส้น ' + maLabel + ' ชี้ขึ้นพร้อมวอลุ่มหนุน (จังหวะเด่นของ Weinstein)'
+                : 'ยืนเหนือเส้น ' + maLabel + ' ที่ชี้ขึ้น — ย่อแตะแนวรับ S1–S3 ได้เปรียบในการสะสม';
+        } else if (refPrice < maNow && slopePct < -0.4) {
+            stage = 4;
+            label = 'Stage 4 · ขาลง ↘';
+            advice = 'ราคาอยู่ใต้เส้น ' + maLabel + ' ที่กำลังชี้ลง — ระวังการรีบถัวหนัก ควรรอฐานหยุดไหล (Stage 1)';
+        } else if (refPrice > maNow * 1.015 || (prevSlopePct > 0.4 && refPrice >= maNow * 0.96)) {
+            stage = 3;
+            label = 'Stage 3 · ช่วงยอด →';
+            advice = 'เส้น ' + maLabel + ' เริ่มชะลอ/แบนลงหลังขึ้นมานาน ระวังแรงขายกระจายของ';
+        }
+
+        return {
+            stage: stage,
+            label: label,
+            slopeDir: slopeDir,
+            maLabel: maLabel,
+            maVal: +maNow.toFixed(2),
+            pctFromMa: +pctFromMa.toFixed(2),
+            slopePct: +slopePct.toFixed(2),
+            volRatio: volRatio,
+            advice: advice,
+            maLine: isWeekly ? sma.line : []
+        };
+    }
+
     function calcEMASeries(bars, period) {
         if (!Array.isArray(bars) || bars.length < period) return { line: [], byIdx: [] };
         const k = 2 / (period + 1);
@@ -147,7 +238,7 @@
         return '';
     }
 
-    function analyzeTechnicalSignals(bars, supports, resists) {
+    function analyzeTechnicalSignals(bars, supports, resists, range) {
         const empty = {
             ema20: { line: [], byIdx: [] },
             ema50: { line: [], byIdx: [] },
@@ -156,6 +247,8 @@
             atrByIdx: [],
             markers: [],
             recentSignals: [],
+            weinstein: null,
+            ma30wLine: [],
             backtest: { count: 0, winCount: 0, winRatePct: 0, avg10dPct: 0 }
         };
         if (!Array.isArray(bars) || bars.length < 30) return empty;
@@ -315,6 +408,8 @@
             }
         }
 
+        const weinstein = detectWeinsteinStage(bars, range);
+
         return {
             ema20: ema20,
             ema50: ema50,
@@ -323,6 +418,8 @@
             atrByIdx: atrByIdx,
             markers: markers,
             recentSignals: recentSignals.slice(-6).reverse(),
+            weinstein: weinstein,
+            ma30wLine: weinstein && Array.isArray(weinstein.maLine) ? weinstein.maLine : [],
             backtest: {
                 count: evalCount,
                 winCount: winCount,
@@ -334,9 +431,11 @@
 
     global.AlphaZoneTechnicals = {
         parseChartBars: parseChartBars,
+        calcSMASeries: calcSMASeries,
         calcEMASeries: calcEMASeries,
         calcRSISeries: calcRSISeries,
         calcATRSeries: calcATRSeries,
+        detectWeinsteinStage: detectWeinsteinStage,
         analyzeTechnicalSignals: analyzeTechnicalSignals
     };
 })(window);
