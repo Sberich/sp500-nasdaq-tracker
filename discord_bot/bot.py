@@ -75,7 +75,6 @@ class AlphaZoneBot(discord.Client):
             '''
 
             clean_gemini_key = (GEMINI_API_KEY or '').strip()
-            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={clean_gemini_key}"
             payload = {
                 "systemInstruction": {
                     "parts": [{"text": coach_instruction}]
@@ -86,9 +85,22 @@ class AlphaZoneBot(discord.Client):
                 'Content-Type': 'application/json',
                 'x-goog-api-key': clean_gemini_key
             }
+            model_candidates = ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
             try:
-                ai_res = requests.post(gemini_url, headers=headers, json=payload, timeout=60)
-                if ai_res.status_code == 200:
+                ai_res = None
+                last_err_text = "Unknown Error"
+                for model_id in model_candidates:
+                    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+                    ai_res = requests.post(gemini_url, headers=headers, json=payload, timeout=60)
+                    if ai_res.status_code == 200:
+                        break
+                    if ai_res.status_code in (401, 403):
+                        break
+                    try:
+                        last_err_text = ai_res.json().get('error', {}).get('message', ai_res.text[:200])
+                    except Exception:
+                        last_err_text = ai_res.text[:200]
+                if ai_res is not None and ai_res.status_code == 200:
                     candidates = ai_res.json().get('candidates', [])
                     if candidates and 'content' in candidates[0] and 'parts' in candidates[0]['content']:
                         reply_text = "".join([p.get('text', '') for p in candidates[0]['content']['parts']])
@@ -100,8 +112,12 @@ class AlphaZoneBot(discord.Client):
                     else:
                         await message.channel.send(reply_text)
                 else:
-                    err_msg = ai_res.json().get('error', {}).get('message', 'Unknown Error')
-                    await message.channel.send(f"❌ Google API Error (Code {ai_res.status_code}): {err_msg}")
+                    code = ai_res.status_code if ai_res is not None else 0
+                    try:
+                        err_msg = ai_res.json().get('error', {}).get('message', last_err_text) if ai_res is not None else last_err_text
+                    except Exception:
+                        err_msg = last_err_text
+                    await message.channel.send(f"❌ Google API Error (Code {code}): {err_msg}")
             except Exception as e:
                 await message.channel.send(f"❌ Code Error: {str(e)}")
 
